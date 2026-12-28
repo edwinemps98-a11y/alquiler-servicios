@@ -1,7 +1,8 @@
 /* Alquiler y servicios — alquileres, recibos de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.0.0';   // al publicar cambios, subir también la versión en sw.js
+const VERSION = '1.1.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
 const $ = (s, el = document) => el.querySelector(s);
@@ -121,6 +122,7 @@ function vInicio() {
   return `<h1>Alquiler y servicios</h1>${barraMes()}
     <div class="tiles"><div class="tile"><span>Cobrado de este mes</span><b>${S_(suma(delMes.map(x => Math.min(x.pagado, x.monto))))}</b></div>
     <div class="tile"><span>Falta cobrar</span><b>${S_(suma(delMes.map(x => x.saldo)))}</b></div></div>
+    ${S.nueva ? '<p class="banner">Hay una versión nueva de la app. <button class="link" data-act="aplicar">Actualizar</button></p>' : ''}
     ${D.contratos.length ? '' : '<p class="banner">Toca un inmueble para registrar a su inquilino y el monto del alquiler.</p>'}
     <div class="edif">${pisos.map(p => { const us = D.unidades.filter(u => u.piso === p); return `<div class="piso ${us.length < 2 ? 'solo' : ''}">${us.map(celda).join('')}</div>`; }).join('')}</div>
     ${ex.length ? `<h2 class="sec">Otros inquilinos con deuda</h2><div class="card">${ex.map(c => `<button class="fila" data-act="contrato" data-id="${esc(c.id)}"><div>${esc(c.nombre)}<small>${esc(nUni(uni(c.unidad)))}, hasta ${nMes(c.hasta)}</small></div><b>${S_(deuda(c))}</b></button>`).join('')}</div>` : ''}
@@ -187,8 +189,9 @@ function vResumen() {
 const vAjustes = () => `<h1>Ajustes</h1>
   <div class="card"><h3>Datos para que te paguen</h3><p class="ayuda">Se agregan al final del detalle de deuda que envías. Por ejemplo, tu número de Yape o tu cuenta.</p><textarea id="a-pago" aria-label="Datos para que te paguen">${esc(D.cfg.datosPago)}</textarea><button class="btn" data-act="guardar-pago">Guardar datos</button></div>
   <div class="card"><h3>Copia de seguridad</h3><p class="ayuda">Los datos están solo en este equipo. Guarda una copia cada mes en Drive o en tu computadora. ${D.cfg.respaldo ? 'Última copia: ' + fNum(D.cfg.respaldo) + '.' : 'Todavía no has guardado ninguna.'}</p>
-  <button class="btn pri" data-act="respaldo">Guardar copia</button><button class="btn" data-act="restaurar">Cargar una copia</button></div>
+  <button class="btn pri" data-act="respaldo">Guardar copia</button>${NAT ? '<button class="btn" data-act="enviar-copia">Enviar copia a Drive o WhatsApp</button>' : ''}<button class="btn" data-act="restaurar">Cargar una copia</button></div>
   <div class="card"><h3>Nombres de los inmuebles</h3>${D.unidades.map(u => `<label class="campo"><span>${u.piso ? u.piso + '.º piso' : 'Casa'}</span><input data-nom="${esc(u.id)}" value="${esc(u.nombre)}" maxlength="40"></label>`).join('')}<button class="btn" data-act="guardar-nom">Guardar nombres</button></div>
+  ${NAT ? `<button class="btn" data-act="${S.nueva ? 'aplicar' : 'buscar-version'}">${S.nueva ? 'Actualizar a la versión nueva' : 'Buscar actualización'}</button>` : ''}
   <p class="ayuda">Versión ${VERSION}</p>`;
 
 function pintar() {
@@ -370,8 +373,22 @@ function borrarRecibo() {
 }
 
 /* ================= Archivos ================= */
-function bajar(nombre, tipo, txt) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], {type: tipo})); a.download = nombre; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
-function respaldo() { D.cfg.respaldo = hoy(); bajar(`Alquiler y servicios ${hoy()}.json`, 'application/json', JSON.stringify(D)); guardar('Copia guardada en Descargas'); }
+/* Entrega un archivo al APK por trozos en base64. */
+async function aNativo(nombre, tipo, txt) {
+  const b = new Uint8Array(await new Blob([txt], {type: tipo}).arrayBuffer()); NAT.iniciar(); if (!NAT.archivo(nombre)) return false;
+  for (let i = 0; i < b.length; i += 30000) if (!NAT.trozo(btoa(String.fromCharCode(...b.subarray(i, i + 30000))))) return false;
+  return true;
+}
+async function bajar(nombre, tipo, txt) {
+  if (NAT) { const ok = await aNativo(nombre, tipo, txt) && NAT.guardar(); toast(ok ? 'Guardado en Descargas, carpeta Alquiler y servicios' : 'No se pudo guardar. Revisa el espacio libre.'); return ok; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], {type: tipo})); a.download = nombre; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); toast('Guardado en Descargas'); return true;
+}
+async function respaldo() { if (await bajar(`Alquiler y servicios ${hoy()}.json`, 'application/json', JSON.stringify(D))) { D.cfg.respaldo = hoy(); guardar(); } }
+async function enviarCopia() { if (await aNativo(`Alquiler y servicios ${hoy()}.json`, 'application/json', JSON.stringify(D)) && NAT.compartir('')) { D.cfg.respaldo = hoy(); guardar(); } else toast('No se pudo enviar la copia.'); }
+/* Funciones que llama el APK: botón Atrás y versión nueva descargada. */
+function atrasNativo() { if (!$('#hoja').hidden) { cerrar(); return true; } if (S.v !== 'inicio') { ir('inicio'); return true; } return false; }
+function libreNativo() { return $('#hoja').hidden && S.v !== 'ajustes'; }
+function nuevaNativa() { S.nueva = true; if (libreNativo()) pintar(); else if (S.v === 'ajustes') toast('Hay una versión nueva. Vuelve a Inicio para actualizar.'); }
 function valida(x) {
   try {
     const f = v => Number.isFinite(v), us = new Set(x.unidades.map(u => u.id)), cs = new Set(x.contratos.map(c => c.id));
@@ -408,7 +425,8 @@ const ACT = {
   pago: d => { const p = D.pagos.find(p => p.id === d.id); hMensaje('Constancia de pago', txtPago(p), con(p.contrato).tel, p.id); },
   'borrar-pago': () => { const p = D.pagos.find(p => p.id === F.pagoId); confirmar('Eliminar pago', `Se eliminará el pago de ${S_(suma(p.detalle.map(d => d.monto)))} del ${fNum(p.fecha)} y volverá a figurar como deuda. No se puede deshacer.`, 'Eliminar', () => { D.pagos = D.pagos.filter(x => x !== p); guardar('Pago eliminado'); }); },
   cobrar: () => { const c = con(S.con); hMensaje('Detalle de la deuda', txtCobro(c), c.tel); },
-  copiar: () => navigator.clipboard.writeText(F.txt).then(() => toast('Texto copiado'), () => toast('No se pudo copiar. Mantén presionado el texto para copiarlo.')),
+  'enviar-copia': enviarCopia, aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
+  copiar: () => NAT ? NAT.copiar(F.txt) : navigator.clipboard.writeText(F.txt).then(() => toast('Texto copiado'), () => toast('No se pudo copiar. Mantén presionado el texto para copiarlo.')),
   recibo: d => hRecibo(d.id), 'guardar-rec': guardarRecibo, 'borrar-rec': borrarRecibo,
   cerrar, confirmar: () => { const f = alConfirmar; cerrar(); f && f(); },
   respaldo, restaurar: () => $('#f-restaurar').click(), csv,
@@ -426,7 +444,7 @@ $('#f-restaurar').addEventListener('change', e => { const f = e.target.files[0];
 document.addEventListener('visibilitychange', () => { if (!document.hidden && db && $('#hoja').hidden && S.v !== 'ajustes') cargar().then(pintar); });
 
 (async () => {
-  try { await abrirDB(); await cargar(); pintar(); navigator.storage?.persist?.(); }
+  try { await abrirDB(); await cargar(); pintar(); if (NAT) NAT.lista(); /* avisa que esta versión abrió bien */ navigator.storage?.persist?.(); }
   catch (e) { console.error(e); $('#vista').innerHTML = '<p class="vacio">No se pudieron abrir los datos en este navegador. Si usas una ventana privada, abre la app en una normal.</p>'; }
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+  if (!NAT && 'serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 })();
