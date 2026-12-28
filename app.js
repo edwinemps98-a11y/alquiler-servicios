@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres, recibos de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.5.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '1.6.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -166,13 +166,6 @@ function cuenta(c) {
   const corte = meses.length > MAX_MESES ? MAX_MESES - 1 : meses.length;
   return {meses: meses.slice(0, corte), viejos: meses.slice(corte), todos: meses, total: suma(meses.map(m => m.falta))};
 }
-function txtCobro(c) {
-  const q = cuenta(c), linea = x => `${!x.saldo ? '✅' : '•'} ${CONC[x.conc]}: ${!x.saldo ? 'pagado' : S_(x.saldo)}${x.saldo && x.pagado ? ` (pagaste ${S_(x.pagado)} de ${S_(x.monto)})` : ''}`;
-  return `Hola, ${c.nombre}. Este es el detalle de lo que falta pagar de ${nUni(uni(c.unidad))} al ${fNum(hoy())}:\n\n`
-    + q.meses.map(m => `*${nMes(m.ym).toUpperCase()}*\nFecha de pago: ${fNum(vence(c, m.ym))}\n${m.xs.map(linea).join('\n')}\n*Falta de ${nMes(m.ym)}: ${S_(m.falta)}*`).join('\n\n')
-    + (q.viejos.length ? `\n\n*MESES ANTERIORES*\n${q.viejos.map(m => `• ${May(nMes(m.ym))}: ${S_(m.falta)}`).join('\n')}` : '')
-    + `\n\n*TOTAL POR PAGAR: ${S_(q.total)}*${D.cfg.datosPago ? '\n\n*Cómo pagar*\n' + D.cfg.datosPago : ''}`;
-}
 /* Dibuja el detalle como imagen, con un cuadro por mes (WhatsApp no muestra tablas en los mensajes). */
 function imgCuenta(c) {
   const q = cuenta(c), W = 1080, M = 48, P = 32, A = M + P, X = W - M - P, cv = document.createElement('canvas'), g = cv.getContext('2d');
@@ -207,14 +200,15 @@ function imgCuenta(c) {
   return new Promise((ok, mal) => cv.toBlob(b => b ? ok(b) : mal(new Error('imagen')), 'image/jpeg', .92));
 }
 async function hCuenta() {
-  const c = con(S.con), txt = txtCobro(c); let blob;
-  try { blob = await imgCuenta(c); } catch (e) { return hMensaje('Detalle de la deuda', txt, c.tel); }
-  F = {txt, blob, nombre: `Detalle por pagar ${c.nombre.replace(/[^\p{L}\p{N} ]/gu, '')} ${hoy()}.jpg`, corto: `Hola, ${c.nombre}. Te envío el detalle de lo que falta pagar al ${fNum(hoy())}. Total por pagar: ${S_(cuenta(c).total)}.`};
+  const c = con(S.con); let blob; toast('Creando la imagen…');
+  try { blob = await imgCuenta(c); } catch (e) { return toast('No se pudo crear la imagen. Inténtalo de nuevo.'); }
+  if (S.v !== 'unidad' || S.con !== c.id || !$('#hoja').hidden) return;   // ya se abrió otra cosa
+  $('#toast').classList.remove('on');
+  F = {blob, nombre: `Detalle por pagar ${c.nombre.replace(/[^\p{L}\p{N} ]/gu, '')} ${hoy()}.jpg`, corto: `Hola, ${c.nombre}. Te envío el detalle de lo que falta pagar al ${fNum(hoy())}. Total por pagar: ${S_(cuenta(c).total)}.`};
   const arch = new File([blob], F.nombre, {type: 'image/jpeg'}), puede = NAT || navigator.canShare?.({files: [arch]}); F.arch = arch;
   const url = URL.createObjectURL(blob); setTimeout(() => URL.revokeObjectURL(url), 60000);
   hoja('Detalle de la deuda', `${puede ? '<button class="btn pri" data-act="img-enviar">Enviar imagen por WhatsApp</button>' : ''}<button class="btn ${puede ? '' : 'pri'}" data-act="img-guardar">Guardar imagen</button>
-    <img class="cuenta" src="${url}" alt="${esc(txt)}">
-    <a class="btn" target="_blank" rel="noopener" href="${esc(wa(c.tel, txt))}">Enviar solo texto por WhatsApp</a><button class="btn" data-act="copiar">Copiar texto</button>`);
+    <img class="cuenta" src="${url}" alt="${esc(F.corto)}">`);
 }
 async function enviarImg() {
   if (NAT) { if (!(await aNativo(F.nombre, 'image/jpeg', F.blob) && NAT.compartir(F.corto))) toast('No se pudo compartir la imagen.'); return; }
@@ -260,8 +254,7 @@ function vUnidad() {
       <details><summary>Datos del contrato</summary>
       ${[['Alquiler actual', S_(renta(c, mesHoy()))], ['Fecha de pago', `El ${+c.inicio.slice(8)} de cada mes`], ['Teléfono', c.tel], ['DNI', c.dni], ['Ingreso', fNum(c.inicio)], ['Garantía', c.garantia ? S_(c.garantia) + (c.garDevuelta ? ' (devuelta)' : '') : ''], ['Servicios que paga', soloAlq(c.unidad) ? 'Solo alquiler' : SERV.filter(s => c.serv[s]).map(s => CONC[s]).join(', ') || 'Ninguno'], ['Nota', c.nota]].filter(x => x[1]).map(([a, b]) => `<div class="dato"><span>${a}</span><b>${esc(b)}</b></div>`).join('')}</details></div>
       <h2 class="sec">Meses</h2>${abiertos.map(bloque).join('') || '<p class="vacio">Todavía no hay cobros.</p>'}
-      ${meses.length > 3 ? `<details><summary>Ver meses anteriores (${meses.length - 3})</summary>${meses.slice(3).map(bloque).join('')}</details>` : ''}
-      <h2 class="sec">Pagos recibidos</h2>${ps.length ? `<div class="card">${ps.map(p => `<button class="fila" data-act="pago" data-id="${esc(p.id)}"><div>${fNum(p.fecha)}<small>${esc(p.metodo)}, N.º ${String(p.n).padStart(4, '0')}</small></div><b>${S_(suma(p.detalle.map(x => x.monto)))}</b></button>`).join('')}</div>` : '<p class="vacio">Aún no hay pagos registrados.</p>'}`;
+      ${meses.length > 3 ? `<details><summary>Ver meses anteriores (${meses.length - 3})</summary>${meses.slice(3).map(bloque).join('')}</details>` : ''}`;
     if (c.hasta) h += `<button class="btn" data-act="editar-con">Registrar nuevo inquilino</button>`;
   }
   if (otros.length) h += `<h2 class="sec">Otros inquilinos de este inmueble</h2><div class="card">${otros.map(x => `<button class="fila" data-act="contrato" data-id="${esc(x.id)}"><div>${esc(x.nombre)}<small>${fNum(x.inicio)}${x.hasta ? ' al ' + fNum(x.salida) : ' en adelante'}</small></div><b>${deuda(x) ? S_(deuda(x)) : ''}</b></button>`).join('')}</div>`;
@@ -389,6 +382,13 @@ function borrarContrato() {
 
 /* ----- Monto de un mes ----- */
 function hCargo(ym, conc) {
+  const ps = D.pagos.filter(p => p.contrato === S.con && p.detalle.some(d => d.ym === ym && d.conc === conc)).sort((a, b) => a.fecha.localeCompare(b.fecha) || a.n - b.n);
+  if (!ps.length) return hMonto(ym, conc);
+  const hay = conc === 'alq' || conc === 'gar' || D.recibos.some(r => r.serv === conc && r.ym === ym && r.partes.some(p => p.contrato === S.con));
+  hoja(`${CONC[conc]} de ${nMes(ym)}`, `<p class="ayuda">Toca un pago para ver su constancia, volver a enviarla o eliminarlo.</p><div class="card">${ps.map(p => `<button class="fila" data-act="pago" data-id="${esc(p.id)}"><div>Pagó el ${fNum(p.fecha)}<small>${esc(p.metodo)}</small></div><b>${S_(suma(p.detalle.filter(d => d.ym === ym && d.conc === conc).map(d => d.monto)))}</b></button>`).join('')}</div>
+    ${hay ? `<button class="btn" data-act="monto" data-ym="${esc(ym)}" data-c="${esc(conc)}">${conc === 'alq' ? 'Cambiar el monto de este mes' : conc === 'gar' ? 'Ver datos del inquilino' : 'Ver el recibo'}</button>` : ''}`);
+}
+function hMonto(ym, conc) {
   if (conc === 'gar') return hContrato(S.con);
   if (conc !== 'alq') { const r = D.recibos.find(r => r.serv === conc && r.ym === ym && r.partes.some(p => p.contrato === S.con)); return r && hRecibo(r.id); }
   F = {ym}; hoja('Alquiler de ' + nMes(ym), `<p class="ayuda">Cambia el monto solo de este mes, por ejemplo por un descuento.</p>${campo('g-monto', 'Monto (S/)', renta(con(S.con), ym), DIN)}${pie}<button class="btn pri" data-act="guardar-cargo">Guardar</button>`);
@@ -545,7 +545,7 @@ const ACT = {
   unidad: d => { S.uni = d.u; S.con = (enMes(d.u, S.ym) || actual(d.u))?.id || ''; ir('unidad'); },
   contrato: d => { S.con = d.id; S.uni = con(d.id).unidad; ir('unidad'); },
   'editar-con': d => hContrato(d.id), 'guardar-con': guardarContrato, 'borrar-con': borrarContrato,
-  cargo: d => hCargo(d.ym, d.c), 'guardar-cargo': guardarCargo,
+  cargo: d => hCargo(d.ym, d.c), monto: d => hMonto(d.ym, d.c), 'guardar-cargo': guardarCargo,
   pagar: () => { F = {}; hPago(); }, adelanto: () => hPago(masMes(F.lim, 1)), 'guardar-pago-inq': guardarPago,
   pago: d => { const p = D.pagos.find(p => p.id === d.id); hMensaje('Constancia de pago', txtPago(p), con(p.contrato).tel, p.id); },
   'borrar-pago': () => { const p = D.pagos.find(p => p.id === F.pagoId); confirmar('Eliminar pago', `Se eliminará el pago de ${S_(suma(p.detalle.map(d => d.monto)))} del ${fNum(p.fecha)} y volverá a figurar como deuda. No se puede deshacer.`, 'Eliminar', () => { D.pagos = D.pagos.filter(x => x !== p); guardar('Pago eliminado'); }); },
