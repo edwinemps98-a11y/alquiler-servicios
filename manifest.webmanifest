@@ -1,0 +1,11 @@
+{
+  "id": "./", "name": "Alquiler y servicios", "short_name": "Alquiler",
+  "description": "Control de alquileres y de los recibos de agua, luz y gas natural.",
+  "lang": "es-PE", "start_url": "./index.html", "scope": "./", "display": "standalone",
+  "background_color": "#f3f3f8", "theme_color": "#34397f",
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
