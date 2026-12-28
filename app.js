@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres, recibos de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.1.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '1.2.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -118,8 +118,8 @@ function vInicio() {
   const pisos = [...new Set(D.unidades.map(u => u.piso))].sort((a, b) => b - a);
   const mostrados = new Set(D.unidades.map(u => enMes(u.id, S.ym)?.id));
   const ex = D.contratos.filter(c => c.hasta && !mostrados.has(c.id) && c.hasta <= mesHoy() && deuda(c) > 0);
-  const viejo = D.pagos.length && (!D.cfg.respaldo || (new Date(hoy()) - new Date(D.cfg.respaldo)) / 864e5 > 30);
-  return `<h1>Alquiler y servicios</h1>${barraMes()}
+  const viejo = !D.ejemplo && D.pagos.length && (!D.cfg.respaldo || (new Date(hoy()) - new Date(D.cfg.respaldo)) / 864e5 > 30);
+  return `<h1>Alquiler y servicios</h1>${D.ejemplo ? '<p class="banner">Estás viendo datos de ejemplo. <button class="link" data-act="borrar-ejemplo">Borrarlos y empezar con los míos</button></p>' : ''}${barraMes()}
     <div class="tiles"><div class="tile"><span>Cobrado de este mes</span><b>${S_(suma(delMes.map(x => Math.min(x.pagado, x.monto))))}</b></div>
     <div class="tile"><span>Falta cobrar</span><b>${S_(suma(delMes.map(x => x.saldo)))}</b></div></div>
     ${S.nueva ? '<p class="banner">Hay una versión nueva de la app. <button class="link" data-act="aplicar">Actualizar</button></p>' : ''}
@@ -132,11 +132,27 @@ function vInicio() {
 const wa = (tel, txt) => { let n = (tel || '').replace(/\D/g, ''); if (n.length === 9) n = '51' + n; return `https://wa.me/${n}?text=${encodeURIComponent(txt)}`; };
 function txtCobro(c) {
   const p = pendientes(c);
-  return `Hola, ${c.nombre}. Te envío el detalle pendiente de ${nUni(uni(c.unidad))}:\n\n${p.map(x => `• ${CONC[x.conc]} de ${nMes(x.ym)}: ${S_(x.saldo)}${x.pagado ? ' (saldo)' : ''}`).join('\n')}\n\nTotal: ${S_(suma(p.map(x => x.saldo)))}${D.cfg.datosPago ? '\n\n' + D.cfg.datosPago : ''}`;
+  return p.length ? `Hola, ${c.nombre}. Te envío lo que falta por pagar de ${nUni(uni(c.unidad))} al ${fNum(hoy())}:\n\n${txtFalta(p)}\n\n*Total pendiente: ${S_(suma(p.map(x => x.saldo)))}*${D.cfg.datosPago ? '\n\n' + D.cfg.datosPago : ''}` : '';
 }
+/* Lista de lo que falta pagar hasta hoy, para los mensajes. */
+const txtFalta = ps => ps.map(x => `• ${CONC[x.conc]} de ${nMes(x.ym)}: ${S_(x.saldo)}${x.pagado ? ` (falta de ${S_(x.monto)})` : ''}, ${x.vence < hoy() ? 'venció' : 'vence'} el ${fNum(x.vence)}`).join('\n');
+/* Confirma un pago: qué cubrió cada monto (según los pagos hechos hasta ese momento) y qué falta a hoy. */
 function txtPago(p) {
-  const c = con(p.contrato), resta = deuda(c);
-  return `CONSTANCIA DE PAGO N.º ${String(p.n).padStart(4, '0')}\nFecha: ${fNum(p.fecha)}\nInquilino: ${c.nombre}\nInmueble: ${nUni(uni(c.unidad))}\n\n${p.detalle.map(d => `• ${CONC[d.conc]} de ${nMes(d.ym)}: ${S_(d.monto)}`).join('\n')}\n\nTotal pagado: ${S_(suma(p.detalle.map(d => d.monto)))}\nMedio de pago: ${p.metodo}${p.nota ? '\nNota: ' + p.nota : ''}\nSaldo pendiente a hoy: ${S_(resta)}`;
+  const c = con(p.contrato), falta = pendientes(c), todos = cargos(c, p.detalle.map(d => d.ym).sort().pop());
+  const previos = D.pagos.filter(x => x.contrato === c.id && (x.fecha < p.fecha || x.fecha === p.fecha && x.n < p.n)).flatMap(x => x.detalle);
+  const linea = d => {
+    const total = todos.find(x => x.ym === d.ym && x.conc === d.conc).monto, antes = suma(previos.filter(x => x.ym === d.ym && x.conc === d.conc).map(x => x.monto)), resta = r2(total - antes - d.monto);
+    return `• ${CONC[d.conc]} de ${nMes(d.ym)}: ${S_(d.monto)}${resta > 0 ? ` (a cuenta de ${S_(total)})` : antes ? ` (completa ${S_(total)})` : ''}`;
+  };
+  return `Hola, ${c.nombre}. Confirmo que recibí tu pago. ✅\n\n*CONSTANCIA DE PAGO N.º ${String(p.n).padStart(4, '0')}*\nInmueble: ${nUni(uni(c.unidad))}\nFecha: ${fNum(p.fecha)}\nMedio de pago: ${p.metodo}${p.nota ? '\nNota: ' + p.nota : ''}\n\n*Pagaste*\n${p.detalle.map(linea).join('\n')}\n*Total pagado: ${S_(suma(p.detalle.map(d => d.monto)))}*\n\n`
+    + (falta.length ? `*Falta por pagar al ${fNum(hoy())}*\n${txtFalta(falta)}\n*Total pendiente: ${S_(suma(falta.map(x => x.saldo)))}*${D.cfg.datosPago ? '\n\n' + D.cfg.datosPago : ''}` : `*No tienes pagos pendientes al ${fNum(hoy())}.* ¡Gracias!`);
+}
+/* Reporte de un mes: cada concepto con lo pagado y lo que falta, más la deuda de otros meses. */
+function txtMes(c, ym) {
+  const cs = cargos(c, ym).filter(x => x.ym === ym), otros = pendientes(c).filter(x => x.ym !== ym), t = k => suma(cs.map(x => x[k])), total = r2(t('saldo') + suma(otros.map(x => x.saldo)));
+  const fechas = x => [...new Set(D.pagos.filter(p => p.contrato === c.id && p.detalle.some(d => d.ym === ym && d.conc === x.conc)).map(p => p.fecha))].sort().map(f => fNum(f).slice(0, 5)).join(' y ');
+  return `*REPORTE DE ${nMes(ym).toUpperCase()}*\n${c.nombre}\n${nUni(uni(c.unidad))}\n\n${cs.map(x => `${!x.saldo ? '✅' : x.pagado ? '🟡' : '🔴'} ${CONC[x.conc]}: ${S_(x.monto)}\n     ${!x.saldo ? `Pagado${x.pagado ? ' (' + fechas(x) + ')' : ''}` : x.pagado ? `Pagaste ${S_(x.pagado)} (${fechas(x)}), falta ${S_(x.saldo)}` : 'Falta pagar'}`).join('\n')}\n\nTotal del mes: ${S_(t('monto'))}\nPagado: ${S_(r2(t('monto') - t('saldo')))}\n*Falta del mes: ${S_(t('saldo'))}*`
+    + (otros.length ? `\n\n*Pendiente de otros meses*\n${txtFalta(otros)}` : '') + (total ? `\n\n*TOTAL POR PAGAR: ${S_(total)}*${D.cfg.datosPago ? '\n\n' + D.cfg.datosPago : ''}` : '\n\n*Estás al día.* ¡Gracias!');
 }
 
 function vUnidad() {
@@ -146,7 +162,7 @@ function vUnidad() {
   else {
     const cs = cargos(c, D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle.map(d => d.ym)).concat(mesHoy()).sort().pop()), d = deuda(c), ps = D.pagos.filter(p => p.contrato === c.id).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.n - a.n);
     const meses = [...new Set(cs.map(x => x.ym))].reverse(), abiertos = meses.slice(0, 3);
-    const bloque = ym => `<div class="card"><h3>${May(nMes(ym))}</h3>${cs.filter(x => x.ym === ym).map(x => `<button class="fila" data-act="cargo" data-ym="${esc(ym)}" data-c="${esc(x.conc)}">${ic(x.conc)}<div>${CONC[x.conc]}<small>${x.demas ? `Pagó ${S_(x.demas)} de más` : x.pagado && x.saldo ? `Pagó ${S_(x.pagado)}, falta ${S_(x.saldo)}` : x.saldo ? 'Vence el ' + fNum(x.vence) : ''}</small></div><div class="der"><b>${S_(x.monto)}</b><br><span class="est ${estCargo(x)}">${ESTN[estCargo(x)]}</span></div></button>`).join('')}</div>`;
+    const bloque = ym => `<div class="card"><h3>${May(nMes(ym))}<button class="link" data-act="reporte" data-ym="${esc(ym)}">Enviar reporte</button></h3>${cs.filter(x => x.ym === ym).map(x => `<button class="fila" data-act="cargo" data-ym="${esc(ym)}" data-c="${esc(x.conc)}">${ic(x.conc)}<div>${CONC[x.conc]}<small>${x.demas ? `Pagó ${S_(x.demas)} de más` : x.pagado && x.saldo ? `Pagó ${S_(x.pagado)}, falta ${S_(x.saldo)}` : x.saldo ? (x.vence < hoy() ? 'Venció el ' : 'Vence el ') + fNum(x.vence) : ''}</small></div><div class="der"><b>${S_(x.monto)}</b><br><span class="est ${estCargo(x)}">${ESTN[estCargo(x)]}</span></div></button>`).join('')}</div>`;
     h += `<div class="card"><h3>${esc(c.nombre)}<button class="link" data-act="editar-con" data-id="${esc(c.id)}">Editar</button></h3>
       <span class="ayuda">Debe hasta hoy</span><div class="deuda">${S_(d)}</div>
       ${c.hasta ? `<p class="ayuda">Contrato hasta ${nMes(c.hasta)}.</p>` : ''}${c.desde > mesHoy() ? `<p class="ayuda">Se cobra desde ${nMes(c.desde)}.</p>` : ''}
@@ -304,7 +320,7 @@ function guardarPago() {
 }
 function hMensaje(tit, txt, tel, pago) {
   F = {txt, pagoId: pago};
-  hoja(tit, `<div class="const">${esc(txt)}</div><a class="btn pri" target="_blank" rel="noopener" href="${esc(wa(tel, txt))}">Enviar por WhatsApp</a><button class="btn" data-act="copiar">Copiar texto</button>${pago ? '<button class="btn peligro" data-act="borrar-pago">Eliminar pago</button>' : ''}`);
+  hoja(tit, `<div class="const">${esc(txt).replace(/\*([^*\n]+)\*/g, '<b>$1</b>')}</div><a class="btn pri" target="_blank" rel="noopener" href="${esc(wa(tel, txt))}">Enviar por WhatsApp</a><button class="btn" data-act="copiar">Copiar texto</button>${pago ? '<button class="btn peligro" data-act="borrar-pago">Eliminar pago</button>' : ''}`);
 }
 
 /* ----- Recibo de servicio ----- */
@@ -426,6 +442,8 @@ const ACT = {
   'borrar-pago': () => { const p = D.pagos.find(p => p.id === F.pagoId); confirmar('Eliminar pago', `Se eliminará el pago de ${S_(suma(p.detalle.map(d => d.monto)))} del ${fNum(p.fecha)} y volverá a figurar como deuda. No se puede deshacer.`, 'Eliminar', () => { D.pagos = D.pagos.filter(x => x !== p); guardar('Pago eliminado'); }); },
   cobrar: () => { const c = con(S.con); hMensaje('Detalle de la deuda', txtCobro(c), c.tel); },
   'enviar-copia': enviarCopia, aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
+  reporte: d => { const c = con(S.con); hMensaje('Reporte de ' + nMes(d.ym), txtMes(c, d.ym), c.tel); },
+  'borrar-ejemplo': () => confirmar('Borrar datos de ejemplo', 'Se borrarán todos los inquilinos, recibos y pagos de este equipo para que empieces con los tuyos. No se puede deshacer.', 'Borrar todo', () => { D = NUEVO(); S.v = 'inicio'; S.con = ''; guardar('Listo para registrar tus datos'); }),
   copiar: () => NAT ? NAT.copiar(F.txt) : navigator.clipboard.writeText(F.txt).then(() => toast('Texto copiado'), () => toast('No se pudo copiar. Mantén presionado el texto para copiarlo.')),
   recibo: d => hRecibo(d.id), 'guardar-rec': guardarRecibo, 'borrar-rec': borrarRecibo,
   cerrar, confirmar: () => { const f = alConfirmar; cerrar(); f && f(); },
