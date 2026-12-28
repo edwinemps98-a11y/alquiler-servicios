@@ -56,6 +56,7 @@ input[type=checkbox]{width:23px;height:23px;min-height:0;padding:0;accent-color:
 .btns{display:flex;gap:10px}.btns .btn{flex:1}
 .error{color:var(--mal);font-weight:650;margin:8px 0}.error:empty{display:none}
 .const{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.cuenta{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:var(--r);margin-top:12px}
 .t{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}.t td,.t th{padding:8px 3px;border-bottom:1px solid #ececf4;text-align:right}
 .t th{color:var(--sub);font-weight:650;vertical-align:bottom;line-height:1.2}.t td:first-child,.t th:first-child{text-align:left}.t tr.tot td{font-weight:750;border:0}
 summary{color:var(--pri);font-weight:700;padding:10px 0;cursor:pointer}
