@@ -76,3 +76,7 @@ nav button.on{color:var(--pri);font-weight:800}
 .lineas{white-space:pre-line}.lineas b{color:var(--txt);font-weight:650}
 .tmes{border-top:2px solid var(--pri);margin-top:4px}.tmes .total{font-size:17.5px;padding:10px 0 4px}.tmes .dato{border:0;padding:3px 0}.tmes .falta{color:var(--mal)}
 .btn:disabled{opacity:.5}
+.tit{display:flex;gap:8px;align-items:center}.porag{color:var(--ojo)}.hoja .card .campo:last-child{margin-bottom:0}
+.calc{background:var(--suave);border-radius:11px;padding:11px 13px;font-size:15px;display:grid;gap:2px}.calc b{font-size:20px;font-variant-numeric:tabular-nums}
+.hist{display:grid;grid-template-columns:1fr auto;gap:3px 10px;width:100%;text-align:left;padding:10px 0;border-bottom:1px solid #ececf4}.hist:last-child{border:0}.hist b{text-align:right;font-variant-numeric:tabular-nums}
+.hist i{grid-column:1/-1;height:8px;background:#f1ece0;border-radius:4px}.hist u{display:block;height:8px;background:#a36a00;border-radius:4px}.hist small{color:var(--sub);font-size:13.5px}.hist .mon{text-align:right}

@@ -1,7 +1,7 @@
-/* Alquiler y servicios — alquileres, recibos de agua, luz y gas natural.
+/* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.8.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.0.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -29,29 +29,46 @@ function leer(v) {
   else v = v.replace(',', '.');
   return v === '' ? NaN : r2(Number(v));
 }
+/* Precio por kWh: hasta 4 decimales; la coma siempre es decimal (0,7985). */
+const leerPrecio = v => { v = String(v ?? '').replace(/[^\d.,]/g, '').replace(',', '.'); return v === '' ? NaN : Math.round(Number(v) * 1e4) / 1e4; };
+const nk = n => n.toLocaleString('en-US', {maximumFractionDigits: 2}), nPrecio = n => 'S/\u00a0' + n.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 4});
+/* Se multiplica con enteros para que el redondeo a céntimos sea igual al de una calculadora. */
+const costoLuz = (kwh, precio) => Math.round(Math.round(kwh * 100) * Math.round(precio * 1e4) / 1e4) / 100;
+const lista = a => a.join(', ').replace(/, ([^,]*)$/, ' y $1');
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2400); }
 
 /* ================= Datos ================= */
 const NUEVO = () => ({
-  app: 'alquiler-servicios', v: 2,
+  app: 'alquiler-servicios', v: 3,
   unidades: [
     {id: 'dep3', nombre: 'Departamento', piso: 3}, {id: 'mini3', nombre: 'Minidepartamento', piso: 3},
     {id: 'dep2', nombre: 'Departamento', piso: 2}, {id: 'mini2', nombre: 'Minidepartamento', piso: 2},
     {id: 'casa', nombre: 'Casa', piso: 0}],
-  contratos: [], recibos: [], pagos: [], cfg: {datosPago: '', respaldo: '', sig: 1},
+  contratos: [], servicios: [], pagos: [], cfg: {datosPago: '', respaldo: '', sig: 1},
 });
-/* Datos de versiones anteriores a la 1.4: el día de pago pasa a ser el del ingreso y la casa solo paga alquiler. */
+/* servicios: un registro por inquilino y mes {contrato, ym, agua, gas, luz: {ant, act, kwh, precio, monto}}. null = todavía no se agregó. */
 function migrar(x) {
-  if (x.v >= 2) return x;
-  for (const c of x.contratos) {
-    if (!c.inicio) c.inicio = c.desde + '-' + z2(Math.min(c.dia, 28));
-    if (c.inicio.slice(0, 7) > c.desde) c.inicio = c.desde + c.inicio.slice(7);
-    c.dia = +c.inicio.slice(8);
-    if (soloAlq(c.unidad)) c.serv = {agua: false, luz: false, gas: false};
-    c.salida = c.hasta ? vence(c, masMes(c.hasta, 1)) : '';
+  if (!(x.v >= 2)) {   // antes de la 1.4: el día de pago pasa a ser el del ingreso y la casa solo paga alquiler
+    for (const c of x.contratos) {
+      if (!c.inicio) c.inicio = c.desde + '-' + z2(Math.min(c.dia, 28));
+      if (c.inicio.slice(0, 7) > c.desde) c.inicio = c.desde + c.inicio.slice(7);
+      c.dia = +c.inicio.slice(8);
+      if (soloAlq(c.unidad)) c.serv = {agua: false, luz: false, gas: false};
+      c.salida = c.hasta ? vence(c, masMes(c.hasta, 1)) : '';
+    }
+    if (x.ejemplo) x.ejemploViejo = true;
+    x.v = 2;
   }
-  if (x.ejemplo) x.ejemploViejo = true;
-  x.v = 2; return x;
+  if (x.v === 2) {   // antes de la 2.0: recibos repartidos entre inmuebles. Cada parte pasa al inquilino con el mismo monto
+    const m = new Map();
+    for (const r of x.recibos) for (const p of r.partes) if (p.contrato) {
+      const k = p.contrato + '|' + r.ym, s = m.get(k) || {contrato: p.contrato, ym: r.ym, agua: null, gas: null, luz: null}; m.set(k, s);
+      if (r.serv !== 'luz') s[r.serv] = r2((s[r.serv] || 0) + p.monto);
+      else { const kwh = r.modo === 'consumo' && Number.isFinite(p.peso) ? p.peso : null; s.luz = {ant: null, act: null, precio: null, kwh: s.luz ? (s.luz.kwh != null && kwh != null ? r2(s.luz.kwh + kwh) : null) : kwh, monto: r2((s.luz?.monto || 0) + p.monto)}; }
+    }
+    x.servicios = [...m.values()]; x.recibosAntes = x.recibos; delete x.recibos; x.v = 3;
+  }
+  return x;
 }
 let D = NUEVO(), db = null;
 const S = {v: 'inicio', ym: mesHoy(), anio: mesHoy().slice(0, 4), con: '', uni: ''};
@@ -101,12 +118,21 @@ function txtPeriodo(c, ym, cs) {
 }
 const garCargo = c => c.garCobra && alIngreso(c) ? c.garantia || 0 : 0;
 const garEnPoder = c => c.garDevuelta ? 0 : c.garCobra && alIngreso(c) ? pagadoEn(c.id, c.desde, 'gar') : c.garantia || 0;
+const reg = (c, ym) => D.servicios.find(s => s.contrato === c.id && s.ym === ym);
+const montoServ = (s, k) => (k === 'luz' ? s?.luz?.monto : s?.[k]) ?? null;
+/* Servicios que le tocan ese mes y todavía no se agregan. */
+const faltaServ = (c, ym) => servEn(c.unidad, ym) === c ? SERV.filter(k => c.serv[k] && montoServ(reg(c, ym), k) === null) : [];
+const nServ = ks => lista(ks.map(k => CONC[k].toLowerCase()));
+function txtLuz(c, ym) { const l = reg(c, ym)?.luz; return !l ? '' : l.act != null ? `Lectura ${nk(l.ant)} a ${nk(l.act)}: ${nk(l.kwh)} kWh × ${nPrecio(l.precio)}` : l.kwh != null ? `${nk(l.kwh)} kWh` : ''; }
+/* Última lectura del medidor antes de ese mes. El medidor es del inmueble, así que vale la del inquilino anterior. */
+const lecturaPrevia = (c, ym) => D.servicios.filter(s => s.ym < ym && s.luz?.act != null && con(s.contrato).unidad === c.unidad).sort((a, b) => b.ym.localeCompare(a.ym))[0];
+const precioPrevio = ym => D.servicios.filter(s => s.ym <= ym && s.luz?.precio).sort((a, b) => b.ym.localeCompare(a.ym))[0]?.luz.precio;
 /* Todo lo que debe pagar un inquilino hasta el mes indicado, con lo ya pagado y el saldo. */
 function cargos(c, lim = mesHoy()) {
   const m = new Map(), pon = (ym, conc, monto) => { const k = ym + '|' + conc, x = m.get(k) || {ym, conc, monto: 0, pagado: 0}; x.monto = r2(x.monto + monto); m.set(k, x); };
   for (let ym = c.desde; ym <= lim && (!c.hasta || ym <= c.hasta); ym = masMes(ym, 1)) pon(ym, 'alq', renta(c, ym));
   if (garCargo(c) && c.desde <= lim) pon(c.desde, 'gar', garCargo(c));
-  for (const r of D.recibos) if (r.ym <= lim) for (const p of r.partes) if (p.contrato === c.id) pon(r.ym, r.serv, p.monto);
+  for (const s of D.servicios) if (s.contrato === c.id && s.ym <= lim) for (const k of SERV) if (montoServ(s, k)) pon(s.ym, k, montoServ(s, k));
   for (const p of D.pagos) if (p.contrato === c.id) for (const d of p.detalle) {
     const k = d.ym + '|' + d.conc; if (d.ym > lim) continue;
     if (!m.has(k)) pon(d.ym, d.conc, 0); const x = m.get(k); x.pagado = r2(x.pagado + d.monto);
@@ -119,15 +145,6 @@ const deuda = c => suma(pendientes(c).map(x => x.saldo));
 const pagadoEn = (cid, ym, conc) => suma(D.pagos.filter(p => p.contrato === cid).flatMap(p => p.detalle).filter(d => d.ym === ym && d.conc === conc).map(d => d.monto));
 const estCargo = x => !x.saldo ? 'pagado' : x.vence < hoy() ? 'vencido' : 'pendiente';
 const ESTN = {pagado: 'Pagado', vencido: 'Vencido', pendiente: 'Pendiente'};
-/* Reparte un monto según pesos, en céntimos, para que la suma siempre sea igual al recibo. */
-function repartir(total, pesos) {
-  const cent = Math.round(total * 100), sp = pesos.reduce((a, b) => a + b, 0);
-  if (!(sp > 0)) return pesos.map(() => 0);
-  const ex = pesos.map(p => cent * p / sp), r = ex.map(Math.floor); let falta = cent - r.reduce((a, b) => a + b, 0);
-  ex.map((e, i) => [e - r[i], i]).sort((a, b) => b[0] - a[0]).forEach(([, i]) => { if (falta > 0) { r[i]++; falta--; } });
-  return r.map(x => x / 100);
-}
-
 /* ================= Vistas ================= */
 const ICO = {gar: '<path d="M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6zM9 12l2 2 4-4"/>', alq: '<path d="M4 21V9l8-6 8 6v12zM10 21v-6h4v6"/>', agua: '<path d="M12 3s7 7 7 11.500a7 7 0 0 1-14 0C5 10 12 3 12 3z"/>', luz: '<path d="M13 2L5 14h6l-1 8 9-13h-6z"/>', gas: '<path d="M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-4 2.500-7C11 8 12 5 12 2z"/>'};
 const ic = k => `<svg class="ic ${k}" viewBox="0 0 24 24" aria-hidden="true">${ICO[k]}</svg>`;
@@ -163,14 +180,16 @@ const wa = (tel, txt) => { let n = (tel || '').replace(/\D/g, ''); if (n.length 
 const MAX_MESES = 6;   // los más antiguos se resumen en un solo cuadro
 /* n = 0: solo los meses con deuda. n > 0: los últimos n meses, pagados o no; lo que se deba de antes va resumido, para que el total siempre sea la deuda completa. */
 const PROX = -1;   // el mes que viene, como cobro por venir y aparte de la deuda
-function proximo(c) {
-  const ym = masMes(mesHoy(), 1), xs = cargos(c, ym).filter(x => x.ym === ym), sin = servEn(c.unidad, ym) === c ? SERV.filter(s => c.serv[s] && !xs.some(x => x.conc === s)).map(s => CONC[s].toLowerCase()) : [];
-  return {ym, xs, falta: suma(xs.map(x => x.saldo)), monto: suma(xs.map(x => x.monto)), sin: sin.join(', ').replace(/, ([^,]*)$/, ' y $1')};
+function proximo(c, ym = masMes(mesHoy(), 1)) {
+  const xs = cargos(c, ym).filter(x => x.ym === ym);
+  return {ym, xs, falta: suma(xs.map(x => x.saldo)), monto: suma(xs.map(x => x.monto)), sin: nServ(faltaServ(c, ym))};
 }
+/* n también puede ser un mes ('2026-12'): el reporte de ese mes, con lo que deba de los demás resumido aparte. */
 function cuenta(c, n = 0) {
   const cs = cargos(c), meses = [...new Set(cs.map(x => x.ym))].reverse().map(ym => { const xs = cs.filter(x => x.ym === ym); return {ym, xs, falta: suma(xs.map(x => x.saldo)), monto: suma(xs.map(x => x.monto))}; });
   const deben = meses.filter(m => m.falta > 0), total = suma(deben.map(m => m.falta));
-  if (n === PROX) { const p = proximo(c); return {prox: p, meses: [p], pagados: [], viejos: deben, total: r2(total + p.falta)}; }
+  if (typeof n === 'string' && n <= mesHoy()) return {rep: n, meses: [proximo(c, n)], pagados: [], viejos: deben.filter(m => m.ym !== n), total};
+  if (n === PROX || typeof n === 'string') { const p = proximo(c, n === PROX ? undefined : n); return {prox: p, rep: typeof n === 'string' ? n : '', meses: [p], pagados: [], viejos: deben, total: r2(total + p.falta)}; }
   if (n && n <= 3) return {meses: meses.slice(0, n), pagados: [], viejos: meses.slice(n).filter(m => m.falta > 0), total};
   // desde 4 meses los pagados van en un solo cuadro: una imagen muy larga no se lee en WhatsApp
   const pagados = meses.slice(0, n).filter(m => !m.falta), corte = deben.length > MAX_MESES ? MAX_MESES - 1 : deben.length;
@@ -187,20 +206,20 @@ function imgCuenta(c, n = 0) {
   const dibujar = () => {
     let y; g.fillStyle = '#fff'; g.fillRect(0, 0, W, cv.height);
     f(48, true); const nom = partir(c.nombre, W - 2 * M), alto = 168 + nom.length * 58; g.fillStyle = PRI; g.fillRect(0, 0, W, alto);
-    t(q.prox ? 'Próximo pago' : q.total ? 'Detalle por pagar' : 'Detalle de pagos', M, 70, 34, '#fff'); t('Al ' + fNum(hoy()), W - M, 70, 34, '#fff', false, 'right');
+    t(q.rep ? 'Reporte de ' + nMes(q.rep) : q.prox ? 'Próximo pago' : q.total ? 'Detalle por pagar' : 'Detalle de pagos', M, 70, 34, '#fff'); t('Al ' + fNum(hoy()), W - M, 70, 34, '#fff', false, 'right');
     nom.forEach((l, i) => t(l, M, 136 + i * 58, 48, '#fff', true)); t(nUni(uni(c.unidad)), M, alto - 32, 34, '#fff');
     y = alto + 48;
     // Un cuadro: cabecera, filas y lo que falta
     const cuadro = (tit, der, sub, filas, pie, monto, colPie = MAL) => {
       const y0 = y; g.fillStyle = SUAVE; g.fillRect(M, y, W - 2 * M, 84); t(tit, A, y + 56, 42, PRI, true); if (der) t(der, X, y + 54, 32, TX, true, 'right'); y += 84;
       if (sub) { y += 44; sub.split('\n').forEach(l => { t(l, A, y, 28, SUB); y += 38; }); y -= 24; }
-      filas.forEach(([a, nota, b, col]) => { y += 54; t(a, A, y, 38); t(b, X, y, 38, col || TX, !col, 'right'); if (nota) { y += 38; t(nota, A, y, 28, SUB); } y += 22; raya(y); });
+      filas.forEach(([a, nota, b, col]) => { y += 54; t(a, A, y, 38); t(b, X, y, 38, col || TX, !col, 'right'); if (nota) nota.split('\n').forEach(l => { y += 38; t(l, A, y, 28, SUB); }); y += 22; raya(y); });
       if (pie) { y += 60; t(pie, A, y, 38, TX, true); t(S_(monto), X, y, 42, colPie, true, 'right'); y += 30; }
       g.strokeStyle = '#b8bace'; g.lineWidth = 3; g.strokeRect(M, y0, W - 2 * M, y - y0); y += 40;
     };
     q.meses.forEach(m => cuadro(May(nMes(m.ym)), 'Fecha de pago: ' + fNum(vence(c, m.ym)), txtPeriodo(c, m.ym, m.xs) + (m.sin ? `\nAún no incluye ${m.sin}` : ''),
-      m.xs.map(x => x.saldo ? [CONC[x.conc], x.pagado ? `Pagaste ${S_(x.pagado)} de ${S_(x.monto)}` : '', S_(x.saldo)] : [CONC[x.conc], n ? S_(x.monto) : '', 'Pagado', BIEN]), (!m.falta ? 'Pagado de ' : q.prox ? 'Por pagar de ' : 'Falta de ') + MESES[+m.ym.slice(5) - 1], m.falta || m.monto, !m.falta ? BIEN : q.prox ? PRI : MAL));
-    if (q.viejos.length) cuadro(q.prox ? 'Deuda pendiente' : 'Meses anteriores', '', '', q.viejos.map(m => [May(nMes(m.ym)), '', S_(m.falta)]), q.prox ? 'Total pendiente' : 'Falta de estos meses', suma(q.viejos.map(m => m.falta)));
+      m.xs.map(x => { const nota = [x.conc === 'luz' ? txtLuz(c, m.ym) : '', x.saldo ? (x.pagado ? `Pagaste ${S_(x.pagado)} de ${S_(x.monto)}` : '') : n ? S_(x.monto) : ''].filter(Boolean).join('\n'); return x.saldo ? [CONC[x.conc], nota, S_(x.saldo)] : [CONC[x.conc], nota, 'Pagado', BIEN]; }), (!m.falta ? 'Pagado de ' : q.prox ? 'Por pagar de ' : 'Falta de ') + MESES[+m.ym.slice(5) - 1], m.falta || m.monto, !m.falta ? BIEN : q.prox ? PRI : MAL));
+    if (q.viejos.length) cuadro(q.prox ? 'Deuda pendiente' : q.rep ? 'Otros meses por pagar' : 'Meses anteriores', '', '', q.viejos.map(m => [May(nMes(m.ym)), '', S_(m.falta)]), q.prox ? 'Total pendiente' : 'Falta de estos meses', suma(q.viejos.map(m => m.falta)));
     if (q.pagados.length) cuadro('Meses pagados', '', '', q.pagados.map(m => [May(nMes(m.ym)), '', S_(m.monto), BIEN]), 'Total pagado', suma(q.pagados.map(m => m.monto)), BIEN);
     // Total: lo que falta en todos los cuadros
     const venir = q.prox && q.total && !q.viejos.length, col = venir ? PRI : q.total ? MAL : BIEN;
@@ -212,10 +231,10 @@ function imgCuenta(c, n = 0) {
   return new Promise((ok, mal) => cv.toBlob(b => b ? ok(b) : mal(new Error('imagen')), 'image/jpeg', .92));
 }
 async function crearCuenta(c, n) {
-  const blob = await imgCuenta(c, n), q = cuenta(c, n), total = q.total, nombre = `${q.prox ? 'Próximo pago' : total ? 'Detalle por pagar' : 'Detalle de pagos'} ${c.nombre.replace(/[^\p{L}\p{N} ]/gu, '')} ${hoy()}.jpg`;
+  const blob = await imgCuenta(c, n), q = cuenta(c, n), total = q.total, nombre = `${q.rep ? 'Reporte de ' + nMes(q.rep) : q.prox ? 'Próximo pago' : total ? 'Detalle por pagar' : 'Detalle de pagos'} ${c.nombre.replace(/[^\p{L}\p{N} ]/gu, '')} ${hoy()}.jpg`;
   const url = URL.createObjectURL(blob); setTimeout(() => URL.revokeObjectURL(url), 60000);
   return {blob, url, nombre, arch: new File([blob], nombre, {type: 'image/jpeg'}),
-    corto: `Hola, ${c.nombre}. ${q.prox && total ? `Te envío el detalle de tu pago de ${nMes(q.prox.ym)}. Fecha de pago: ${fNum(vence(c, q.prox.ym))}. ${q.viejos.length ? `Total por pagar, con lo pendiente: ${S_(total)}.` : `Monto: ${S_(total)}.`}` : total ? `Te envío el detalle de lo que falta pagar al ${fNum(hoy())}. Total por pagar: ${S_(total)}.` : `Te envío el detalle de tus pagos al ${fNum(hoy())}. Estás al día.`}`};
+    corto: `Hola, ${c.nombre}. ${q.rep && !(q.prox && total) ? `Te envío tu reporte de ${nMes(q.rep)}. ${total ? `Total por pagar: ${S_(total)}.` : 'Estás al día.'}` : q.prox && total ? `Te envío el detalle de tu pago de ${nMes(q.prox.ym)}. Fecha de pago: ${fNum(vence(c, q.prox.ym))}. ${q.viejos.length ? `Total por pagar, con lo pendiente: ${S_(total)}.` : `Monto: ${S_(total)}.`}` : total ? `Te envío el detalle de lo que falta pagar al ${fNum(hoy())}. Total por pagar: ${S_(total)}.` : `Te envío el detalle de tus pagos al ${fNum(hoy())}. Estás al día.`}`};
 }
 async function hCuenta() {
   const c = con(S.con); let f; toast('Creando la imagen…');
@@ -227,6 +246,16 @@ async function hCuenta() {
   const ops = [...(debe ? [[0, 'Solo los meses que debe']] : []), ...[1, 2, 3, 4, 5, 6, 9, 12].filter(n => n <= hay).map(n => [n, n === 1 ? 'Último mes' : `Últimos ${n} meses`]), ...(px.xs.length ? [[PROX, `Próximo mes (${nMes(px.ym)})`]] : [])];
   hoja(debe ? 'Detalle de la deuda' : 'Detalle de pagos', `<label class="campo"><span>Meses a incluir</span><select id="d-meses" data-calc="meses">${ops.map(([n, t]) => `<option value="${n}">${t}</option>`).join('')}</select></label>
     ${puede ? '<button class="btn pri" data-act="img-enviar">Enviar imagen por WhatsApp</button>' : ''}<button class="btn ${puede ? '' : 'pri'}" data-act="img-guardar">Guardar imagen</button>
+    <img class="cuenta" src="${F.url}" alt="${esc(F.corto)}">`);
+}
+/* Imagen del reporte de un mes, lista para enviar. */
+async function enviarReporte(cid, ym) {
+  const c = con(cid), v = S.v; let f; toast('Creando la imagen…');
+  try { f = await crearCuenta(c, ym); } catch (e) { return toast('No se pudo crear la imagen. Inténtalo de nuevo.'); }
+  if (S.v !== v || !$('#hoja').hidden) return;
+  $('#toast').classList.remove('on'); F = f;
+  const puede = NAT || navigator.canShare?.({files: [F.arch]});
+  hoja('Reporte de ' + nMes(ym), `${puede ? '<button class="btn pri" data-act="img-enviar">Enviar imagen por WhatsApp</button>' : ''}<button class="btn ${puede ? '' : 'pri'}" data-act="img-guardar">Guardar imagen</button>
     <img class="cuenta" src="${F.url}" alt="${esc(F.corto)}">`);
 }
 /* Cambia la imagen al elegir otra cantidad de meses. Los botones esperan a la nueva, para no enviar la anterior. */
@@ -255,13 +284,6 @@ function txtPago(p) {
   return `Hola, ${c.nombre}. Confirmo que recibí tu pago. ✅\n\n*CONSTANCIA DE PAGO N.º ${String(p.n).padStart(4, '0')}*\nInmueble: ${nUni(uni(c.unidad))}\nFecha: ${fNum(p.fecha)}\nMedio de pago: ${p.metodo}${p.nota ? '\nNota: ' + p.nota : ''}\n\n*Pagaste*\n${p.detalle.map(linea).join('\n')}\n*Total pagado: ${S_(suma(p.detalle.map(d => d.monto)))}*\n\n`
     + (falta.length ? `*Falta por pagar al ${fNum(hoy())}*\n${txtFalta(falta)}\n*Total pendiente: ${S_(suma(falta.map(x => x.saldo)))}*${D.cfg.datosPago ? '\n\n' + D.cfg.datosPago : ''}` : `*No tienes pagos pendientes al ${fNum(hoy())}.* ¡Gracias!`);
 }
-/* Reporte de un mes: cada concepto con lo pagado y lo que falta, más la deuda de otros meses. */
-function txtMes(c, ym) {
-  const cs = cargos(c, ym).filter(x => x.ym === ym), otros = pendientes(c).filter(x => x.ym !== ym), t = k => suma(cs.map(x => x[k])), total = r2(t('saldo') + suma(otros.map(x => x.saldo)));
-  const fechas = x => [...new Set(D.pagos.filter(p => p.contrato === c.id && p.detalle.some(d => d.ym === ym && d.conc === x.conc)).map(p => p.fecha))].sort().map(f => fNum(f).slice(0, 5)).join(' y ');
-  return `*REPORTE DE ${nMes(ym).toUpperCase()}*\n${c.nombre}\n${nUni(uni(c.unidad))}\nFecha de pago: ${fNum(vence(c, ym))}\n${txtPeriodo(c, ym, cs)}\n\n${cs.map(x => `${!x.saldo ? '✅' : x.pagado ? '🟡' : '🔴'} ${CONC[x.conc]}: ${S_(x.monto)}\n     ${!x.saldo ? `Pagado${x.pagado ? ' (' + fechas(x) + ')' : ''}` : x.pagado ? `Pagaste ${S_(x.pagado)} (${fechas(x)}), falta ${S_(x.saldo)}` : 'Falta pagar'}`).join('\n')}\n\nTotal del mes: ${S_(t('monto'))}\nPagado: ${S_(r2(t('monto') - t('saldo')))}\n*Falta del mes: ${S_(t('saldo'))}*`
-    + (otros.length ? `\n\n*Pendiente de otros meses*\n${txtFalta(otros)}` : '') + (total ? `\n\n*TOTAL POR PAGAR: ${S_(total)}*${D.cfg.datosPago ? '\n\n' + D.cfg.datosPago : ''}` : '\n\n*Estás al día.* ¡Gracias!');
-}
 
 function vUnidad() {
   const u = uni(S.uni), c = S.con ? con(S.con) : null, otros = contratosDe(u.id).filter(x => x !== c);
@@ -271,14 +293,15 @@ function vUnidad() {
     const cs = cargos(c, D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle.map(d => d.ym)).concat(mesHoy()).sort().pop()), d = deuda(c), ps = D.pagos.filter(p => p.contrato === c.id).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.n - a.n);
     const meses = [...new Set(cs.map(x => x.ym))].reverse(), abiertos = meses.slice(0, 3);
     const fPago = x => ps.filter(p => p.detalle.some(d => d.ym === x.ym && d.conc === x.conc)).map(p => p.fecha).sort().pop();
-    const fila = x => `<button class="fila" data-act="cargo" data-ym="${esc(x.ym)}" data-c="${esc(x.conc)}">${ic(x.conc)}<div>${CONC[x.conc]}${x.demas ? `<small>Pagó ${S_(x.demas)} de más</small>` : x.pagado && x.saldo ? `<small>Pagó ${S_(x.pagado)}, falta ${S_(x.saldo)}</small>` : x.pagado ? `<small>Pagado el ${fNum(fPago(x))}</small>` : ''}</div><div class="der"><b>${S_(x.monto)}</b><br><span class="est ${estCargo(x)}">${ESTN[estCargo(x)]}</span></div></button>`;
-    const bloque = ym => { const xs = cs.filter(x => x.ym === ym); return `<div class="card"><h3>${May(nMes(ym))}<button class="link" data-act="reporte" data-ym="${esc(ym)}">Enviar reporte</button></h3><p class="ayuda lineas"><b>Fecha de pago: ${fNum(vence(c, ym))}</b>\n${txtPeriodo(c, ym, xs)}</p>${xs.map(fila).join('')}${totalMes(xs)}</div>`; };
+    const fila = x => `<button class="fila" data-act="cargo" data-ym="${esc(x.ym)}" data-c="${esc(x.conc)}">${ic(x.conc)}<div>${CONC[x.conc]}${x.conc === 'luz' && reg(c, x.ym)?.luz?.kwh != null ? `<small>${nk(reg(c, x.ym).luz.kwh)} kWh</small>` : ''}${x.demas ? `<small>Pagó ${S_(x.demas)} de más</small>` : x.pagado && x.saldo ? `<small>Pagó ${S_(x.pagado)}, falta ${S_(x.saldo)}</small>` : x.pagado ? `<small>Pagado el ${fNum(fPago(x))}</small>` : ''}</div><div class="der"><b>${S_(x.monto)}</b><br><span class="est ${estCargo(x)}">${ESTN[estCargo(x)]}</span></div></button>`;
+    const bloque = ym => { const xs = cs.filter(x => x.ym === ym); return `<div class="card"><h3>${May(nMes(ym))}<button class="link" data-act="reporte" data-ym="${esc(ym)}">Enviar reporte</button></h3><p class="ayuda lineas"><b>Fecha de pago: ${fNum(vence(c, ym))}</b>\n${txtPeriodo(c, ym, xs)}</p>${xs.map(fila).join('')}${faltaServ(c, ym).length ? `<button class="link" data-act="rep" data-id="${esc(c.id)}" data-ym="${esc(ym)}">Agregar ${nServ(faltaServ(c, ym))}</button>` : ''}${totalMes(xs)}</div>`; };
     const totalMes = xs => { const t = k => suma(xs.map(x => x[k])), falta = t('saldo'), pag = r2(t('monto') - falta); return `<div class="tmes"><div class="total"><span>Total del mes</span><span>${S_(t('monto'))}</span></div>${falta ? `<div class="dato"><span>Pagado</span><b>${S_(pag)}</b></div><div class="dato"><span>Falta</span><b class="falta">${S_(falta)}</b></div>` : ''}</div>`; };
     h += `<div class="card"><h3>${esc(c.nombre)}<button class="link" data-act="editar-con" data-id="${esc(c.id)}">Editar</button></h3>
       <span class="ayuda">Por pagar hasta ${nMes(mesHoy())}</span><div class="deuda">${S_(d)}</div>
       ${c.hasta ? `<p class="ayuda">Fecha de salida: ${fNum(c.salida)}.</p>` : ''}${c.desde > mesHoy() ? `<p class="ayuda">Se cobra desde ${nMes(c.desde)}.</p>` : ''}
       <button class="btn pri" data-act="pagar">Registrar pago</button>
       ${d || cargos(c).length || proximo(c).xs.length ? `<button class="btn" data-act="cobrar">${d ? 'Enviar detalle de la deuda' : 'Enviar detalle de pagos'}</button>` : ''}
+      ${c.serv.luz || D.servicios.some(s => s.contrato === c.id && s.luz) ? `<button class="btn" data-act="luz" data-id="${esc(c.id)}">Historial de luz (kWh)</button>` : ''}
       <details><summary>Datos del contrato</summary>
       ${[['Alquiler actual', S_(renta(c, mesHoy()))], ['Fecha de pago', `El ${+c.inicio.slice(8)} de cada mes`], ['Teléfono', c.tel], ['DNI', c.dni], ['Ingreso', fNum(c.inicio)], ['Garantía', c.garantia ? S_(c.garantia) + (c.garDevuelta ? ' (devuelta)' : '') : ''], ['Servicios que paga', soloAlq(c.unidad) ? 'Solo alquiler' : SERV.filter(s => c.serv[s]).map(s => CONC[s]).join(', ') || 'Ninguno'], ['Nota', c.nota]].filter(x => x[1]).map(([a, b]) => `<div class="dato"><span>${a}</span><b>${esc(b)}</b></div>`).join('')}</details></div>
       <h2 class="sec">Meses</h2>${abiertos.map(bloque).join('') || '<p class="vacio">Todavía no hay cobros.</p>'}
@@ -289,34 +312,37 @@ function vUnidad() {
   return h;
 }
 
-function vServicios() {
-  return `<h1>Recibos de servicios</h1>${barraMes()}<button class="btn pri" data-act="recibo">Registrar recibo</button><p class="ayuda">Se cobran en la fecha de pago de ${nMes(S.ym)} y corresponden al consumo del mes que terminó. La casa no entra: solo paga alquiler.</p>
-  ${SERV.map(s => {
-    const rs = D.recibos.filter(r => r.serv === s && r.ym === S.ym);
-    const con_ = new Set(rs.flatMap(r => r.partes.map(p => p.unidad))), faltan = D.unidades.filter(u => servEn(u.id, S.ym)?.serv[s] && !con_.has(u.id));
-    return `<h2 class="sec">${CONC[s]}</h2>${rs.map(r => `<button class="card" style="display:block;width:100%;text-align:left" data-act="recibo" data-id="${esc(r.id)}"><h3><span style="display:flex;gap:8px">${ic(s)}${S_(r.total)}</span><span class="est ${r.pagado ? 'pagado' : r.vence && r.vence < hoy() ? 'vencido' : 'pendiente'}">${r.pagado ? 'Pagado a la empresa' : r.vence ? 'Vence ' + fNum(r.vence) : 'Por pagar'}</span></h3>
-      ${r.partes.map(p => `<div class="dato"><span>${esc(nUni(uni(p.unidad)))}</span><b>${S_(p.monto)}${p.contrato ? '' : ' (a tu cargo)'}</b></div>`).join('')}</button>`).join('')}
-      ${faltan.length ? `<p class="ayuda">Sin recibo este mes: ${faltan.map(u => esc(nUni(u))).join(', ')}.</p>` : rs.length ? '' : '<p class="ayuda">No hay recibos este mes.</p>'}`;
-  }).join('')}`;
+function vReportes() {
+  const cs = D.unidades.flatMap(u => contratosDe(u.id).slice().reverse()).map(c => ({c, m: proximo(c, S.ym), falta: faltaServ(c, S.ym)})).filter(x => x.m.xs.length || x.falta.length);
+  const tarjeta = ({c, m, falta}) => {
+    const s = reg(c, S.ym), edita = falta.length || SERV.some(k => montoServ(s, k) !== null), id = `data-id="${esc(c.id)}" data-ym="${S.ym}"`;
+    return `<div class="card"><h3>${esc(c.nombre)}<span class="est ${falta.length ? 'pendiente' : 'pagado'}">${falta.length ? 'Por completar' : 'Completo'}</span></h3>
+      <p class="ayuda lineas">${esc(nUni(uni(c.unidad)))}\nFecha de pago: ${fNum(vence(c, S.ym))}</p>
+      ${ORD.map(k => { const x = m.xs.find(x => x.conc === k), kwh = k === 'luz' ? s?.luz?.kwh : null; return x || falta.includes(k) ? `<div class="dato"><span>${CONC[k]}${kwh != null ? ` (${nk(kwh)} kWh)` : ''}</span>${x ? `<b>${S_(x.monto)}</b>` : '<b class="porag">Falta agregar</b>'}</div>` : ''; }).join('')}
+      <div class="tmes"><div class="total"><span>Total del mes</span><span>${S_(m.monto)}</span></div></div>
+      ${edita ? `<button class="btn ${falta.length ? 'pri' : ''}" data-act="rep" ${id}>${falta.length ? 'Crear reporte' : 'Editar reporte'}</button>` : ''}${m.xs.length ? `<button class="btn ${falta.length ? '' : 'pri'}" data-act="reporte" ${id}>Enviar reporte</button>` : ''}
+      ${c.serv.luz || s?.luz ? `<button class="link" data-act="luz" data-id="${esc(c.id)}">Historial de luz (kWh)</button>` : ''}</div>`;
+  };
+  return `<h1>Reportes por inquilino</h1>${barraMes()}<p class="ayuda">Se cobran en la fecha de pago de ${nMes(S.ym)}. Los servicios corresponden al mes que terminó.</p>${cs.map(tarjeta).join('') || `<p class="vacio">${D.contratos.length ? 'No hay inquilinos con cobros este mes.' : 'Registra primero a tus inquilinos en Inicio.'}</p>`}`;
 }
 
-/* Comprueba que lo cobrado, lo pagado y lo que falta coincidan, y que cada recibo esté repartido por completo. */
+/* Comprueba que lo cobrado, lo pagado y lo que falta coincidan, y resume los servicios registrados. */
 function cuadre() {
   const fs = D.contratos.map(c => { const xs = cargos(c, D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle.map(d => d.ym)).concat(mesHoy()).sort().pop()), t = k => suma(xs.map(x => x[k])); return {n: c.nombre, m: t('monto'), p: t('pagado'), f: t('saldo'), d: t('demas')}; });
   if (!fs.length) return '';
-  const T = k => suma(fs.map(f => f[k])), rec = suma(D.recibos.map(r => r.total)), inq = suma(D.recibos.flatMap(r => r.partes).filter(p => p.contrato).map(p => p.monto)), tuyo = suma(D.recibos.flatMap(r => r.partes).filter(p => !p.contrato).map(p => p.monto));
-  const fila = (f, c = '') => `<tr class="${c}"><td>${esc(f.n)}</td><td>${num(f.m)}</td><td>${num(f.p)}</td><td>${num(f.f)}</td></tr>`, ok = r2(T('m') + T('d')) === r2(T('p') + T('f')) && rec === r2(inq + tuyo), gar = suma(D.contratos.map(garEnPoder));
+  const T = k => suma(fs.map(f => f[k])), serv = k => suma(D.servicios.map(s => montoServ(s, k) || 0));
+  const fila = (f, c = '') => `<tr class="${c}"><td>${esc(f.n)}</td><td>${num(f.m)}</td><td>${num(f.p)}</td><td>${num(f.f)}</td></tr>`, ok = r2(T('m') + T('d')) === r2(T('p') + T('f')), gar = suma(D.contratos.map(garEnPoder));
   return `<h2 class="sec">Cuadre de cuentas</h2><div class="card"><h3>Desde el primer registro<span class="est ${ok ? 'pagado' : 'vencido'}">${ok ? 'Cuadra' : 'No cuadra'}</span></h3><table class="t cuadre"><tr><th>Inquilino</th><th>Le toca pagar</th><th>Pagó</th><th>Falta</th></tr>${fs.map(f => fila(f)).join('')}${fila({n: 'Total', m: T('m'), p: T('p'), f: T('f')}, 'tot')}</table>
     ${T('d') ? `<p class="ayuda">Hay ${S_(T('d'))} pagados de más.</p>` : ''}<p class="ayuda">Incluye alquiler, garantía y servicios.</p></div>
-    <div class="card"><div class="dato"><span>Recibos de agua, luz y gas</span><b>${S_(rec)}</b></div><div class="dato"><span>A cargo de inquilinos</span><b>${S_(inq)}</b></div><div class="dato"><span>A tu cargo</span><b>${S_(tuyo)}</b></div><div class="dato"><span>Garantías en tu poder</span><b>${S_(gar)}</b></div></div>`;
+    <div class="card">${SERV.map(k => `<div class="dato"><span>${CONC[k]} registrada</span><b>${S_(serv(k))}</b></div>`).join('').replace('Gas natural registrada', 'Gas natural registrado')}<div class="dato"><span>Garantías en tu poder</span><b>${S_(gar)}</b></div></div>`;
 }
 function vResumen() {
   const y = S.anio, det = D.pagos.filter(p => p.fecha.startsWith(y)).flatMap(p => p.detalle.map(d => ({...d, m: p.fecha.slice(0, 7), c: p.contrato})));
-  const filas = MESES.map((n, i) => { const m = y + '-' + z2(i + 1), dm = det.filter(d => d.m === m); return {n, a: suma(dm.filter(d => d.conc === 'alq').map(d => d.monto)), s: suma(dm.filter(d => SERV.includes(d.conc)).map(d => d.monto)), g: suma(D.recibos.filter(r => r.pagado && r.pagado.startsWith(m)).map(r => r.total))}; });
-  const T = k => suma(filas.map(f => f[k])), tr = (n, f, c = '') => `<tr class="${c}"><td>${n}</td><td>${num(f.a, 0)}</td><td>${num(f.s, 0)}</td><td>${num(f.g, 0)}</td><td>${num(r2(f.a + f.s - f.g), 0)}</td></tr>`, tot = {a: T('a'), s: T('s'), g: T('g')};
+  const filas = MESES.map((n, i) => { const m = y + '-' + z2(i + 1), dm = det.filter(d => d.m === m); return {n, a: suma(dm.filter(d => d.conc === 'alq').map(d => d.monto)), s: suma(dm.filter(d => SERV.includes(d.conc)).map(d => d.monto))}; });
+  const T = k => suma(filas.map(f => f[k])), tr = (n, f, c = '') => `<tr class="${c}"><td>${n}</td><td>${num(f.a, 0)}</td><td>${num(f.s, 0)}</td><td>${num(r2(f.a + f.s), 0)}</td></tr>`, tot = {a: T('a'), s: T('s')};
   return `<h1>Resumen</h1><div class="mes"><button data-act="anio" data-n="-1" aria-label="Año anterior">‹</button><b>${y}</b><button data-act="anio" data-n="1" aria-label="Año siguiente">›</button></div>
     <div class="tiles"><div class="tile"><span>Alquiler cobrado</span><b>${S_(tot.a)}</b></div><div class="tile"><span>Falta cobrar en total</span><b>${S_(suma(D.contratos.map(deuda)))}</b></div></div>
-    <div class="card"><table class="t"><tr><th>Mes</th><th>Alquiler</th><th>Servicios cobrados</th><th>Recibos pagados</th><th>Te queda</th></tr>${filas.map(f => tr(May(f.n).slice(0, 3), f)).join('')}${tr('Total', tot, 'tot')}</table>
+    <div class="card"><table class="t"><tr><th>Mes</th><th>Alquiler</th><th>Servicios</th><th>Total cobrado</th></tr>${filas.map(f => tr(May(f.n).slice(0, 3), f)).join('')}${tr('Total', tot, 'tot')}</table>
     <p class="ayuda">En soles sin céntimos, según la fecha en que se pagó. No incluye garantías, porque se devuelven.</p></div>
     ${cuadre()}
     <h2 class="sec">Por inmueble en ${y}</h2><div class="card">${D.unidades.map(u => { const ids = contratosDe(u.id).map(c => c.id); return `<div class="dato"><span>${esc(nUni(u))}</span><b>${S_(suma(det.filter(d => ids.includes(d.c) && d.conc === 'alq').map(d => d.monto)))}</b></div>`; }).join('')}<p class="ayuda">Solo alquiler cobrado.</p></div>
@@ -333,7 +359,7 @@ const vAjustes = () => `<h1>Ajustes</h1>
 
 function pintar() {
   if (S.v === 'unidad' && S.con && !con(S.con)) S.con = '';
-  $('#vista').innerHTML = {inicio: vInicio, unidad: vUnidad, servicios: vServicios, resumen: vResumen, ajustes: vAjustes}[S.v]();
+  $('#vista').innerHTML = {inicio: vInicio, unidad: vUnidad, servicios: vReportes, resumen: vResumen, ajustes: vAjustes}[S.v]();
   $$('#nav button').forEach(b => { const on = b.dataset.v === (S.v === 'unidad' ? 'inicio' : S.v); b.classList.toggle('on', on); on ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); });
 }
 
@@ -404,7 +430,7 @@ function guardarContrato() {
 }
 function borrarContrato() {
   const c = con(F.id);
-  if (D.pagos.some(p => p.contrato === c.id) || D.recibos.some(r => r.partes.some(p => p.contrato === c.id))) return error('Tiene pagos o recibos registrados. Si se retiró, llena su fecha de salida.');
+  if (D.pagos.some(p => p.contrato === c.id) || D.servicios.some(s => s.contrato === c.id)) return error('Tiene pagos o reportes registrados. Si se retiró, llena su fecha de salida.');
   confirmar('Eliminar inquilino', `Se eliminará a ${c.nombre} y sus datos. No se puede deshacer.`, 'Eliminar', () => { D.contratos = D.contratos.filter(x => x !== c); S.con = ''; guardar('Inquilino eliminado'); });
 }
 
@@ -412,13 +438,13 @@ function borrarContrato() {
 function hCargo(ym, conc) {
   const ps = D.pagos.filter(p => p.contrato === S.con && p.detalle.some(d => d.ym === ym && d.conc === conc)).sort((a, b) => a.fecha.localeCompare(b.fecha) || a.n - b.n);
   if (!ps.length) return hMonto(ym, conc);
-  const hay = conc === 'alq' || conc === 'gar' || D.recibos.some(r => r.serv === conc && r.ym === ym && r.partes.some(p => p.contrato === S.con));
+  const hay = conc === 'alq' || conc === 'gar' || montoServ(reg(con(S.con), ym), conc) !== null;
   hoja(`${CONC[conc]} de ${nMes(ym)}`, `<p class="ayuda">Toca un pago para ver su constancia, volver a enviarla o eliminarlo.</p><div class="card">${ps.map(p => `<button class="fila" data-act="pago" data-id="${esc(p.id)}"><div>Pagó el ${fNum(p.fecha)}<small>${esc(p.metodo)}</small></div><b>${S_(suma(p.detalle.filter(d => d.ym === ym && d.conc === conc).map(d => d.monto)))}</b></button>`).join('')}</div>
-    ${hay ? `<button class="btn" data-act="monto" data-ym="${esc(ym)}" data-c="${esc(conc)}">${conc === 'alq' ? 'Cambiar el monto de este mes' : conc === 'gar' ? 'Ver datos del inquilino' : 'Ver el recibo'}</button>` : ''}`);
+    ${hay ? `<button class="btn" data-act="monto" data-ym="${esc(ym)}" data-c="${esc(conc)}">${conc === 'alq' ? 'Cambiar el monto de este mes' : conc === 'gar' ? 'Ver datos del inquilino' : 'Editar el reporte'}</button>` : ''}`);
 }
 function hMonto(ym, conc) {
   if (conc === 'gar') return hContrato(S.con);
-  if (conc !== 'alq') { const r = D.recibos.find(r => r.serv === conc && r.ym === ym && r.partes.some(p => p.contrato === S.con)); return r && hRecibo(r.id); }
+  if (conc !== 'alq') return reg(con(S.con), ym) && hReporte(S.con, ym);
   F = {ym}; hoja('Alquiler de ' + nMes(ym), `<p class="ayuda">Cambia el monto solo de este mes, por ejemplo por un descuento.</p>${campo('g-monto', 'Monto (S/)', renta(con(S.con), ym), DIN)}${pie}<button class="btn pri" data-act="guardar-cargo">Guardar</button>`);
 }
 function guardarCargo() {
@@ -460,69 +486,59 @@ function hMensaje(tit, txt, tel, pago) {
   hoja(tit, `<div class="const">${esc(txt).replace(/\*([^*\n]+)\*/g, '<b>$1</b>')}</div><a class="btn pri" target="_blank" rel="noopener" href="${esc(wa(tel, txt))}">Enviar por WhatsApp</a><button class="btn" data-act="copiar">Copiar texto</button>${pago ? '<button class="btn peligro" data-act="borrar-pago">Eliminar pago</button>' : ''}`);
 }
 
-/* ----- Recibo de servicio ----- */
-const MODOS = {igual: 'En partes iguales', personas: 'Por número de personas', consumo: 'Por consumo (medidor)', manual: 'Monto a mano'};
-const PIDE = {personas: 'Personas', consumo: 'kWh o m³', manual: 'S/'};
-function hRecibo(id) {
-  const r = id ? D.recibos.find(r => r.id === id) : null;
-  F = {id, serv: r?.serv || 'agua'};
-  hoja(r ? 'Editar recibo' : 'Registrar recibo', `<div class="dos"><label class="campo"><span>Servicio</span><select id="r-serv" data-calc="serv">${SERV.map(s => `<option value="${s}" ${s === F.serv ? 'selected' : ''}>${CONC[s]}</option>`).join('')}</select></label>
-    ${campo('r-ym', 'Mes que se cobra', r?.ym || S.ym, 'type="month" data-calc="recibo"')}</div><p class="ayuda">Elige el mes en que el inquilino lo paga, no el del consumo.</p>
-    <div class="dos">${campo('r-total', 'Total del recibo (S/)', r ? r.total.toFixed(2) : '', DIN + ' data-calc="recibo"')}${campo('r-vence', 'Vence (opcional)', r?.vence, 'type="date"')}</div>
-    <div id="r-reparto"></div>
-    <label class="check"><input type="checkbox" id="r-pag" data-calc="recibo" ${r?.pagado ? 'checked' : ''}>Ya pagué este recibo a la empresa</label>
-    <div id="r-pagf">${campo('r-fpag', 'Fecha en que lo pagué', r?.pagado || hoy(), `type="date" max="${hoy()}"`)}</div>
-    ${pie}<button class="btn pri" data-act="guardar-rec">Guardar recibo</button>${r ? '<button class="btn peligro" data-act="borrar-rec">Eliminar recibo</button>' : ''}`);
-  reparto(r);
+/* ----- Reporte del mes: agua y gas a mano, luz por lecturas del medidor ----- */
+function hReporte(cid, ym) {
+  const c = con(cid), s = reg(c, ym), falta = faltaServ(c, ym), pide = k => falta.includes(k) || montoServ(s, k) !== null, l = s?.luz, prev = lecturaPrevia(c, ym);
+  F = {rep: cid, ym, pide: SERV.filter(pide), fijo: suma(cargos(c, ym).filter(x => x.ym === ym && !SERV.includes(x.conc)).map(x => x.monto))};
+  const monto = k => pide(k) ? `<div class="card"><h3><span class="tit">${ic(k)}${CONC[k]}</span></h3>${campo('s-' + k, 'Monto (S/)', montoServ(s, k)?.toFixed(2), DIN + ' data-calc="reporte"')}</div>` : '';
+  const no = SERV.filter(k => !pide(k) && !c.serv[k]);
+  hoja('Reporte de ' + nMes(ym), `<p class="ayuda lineas"><b>${esc(c.nombre)}</b>\n${esc(nUni(uni(c.unidad)))}\nServicios ${periodo(c, masMes(ym, -1))}</p>
+    ${monto('agua')}
+    ${pide('luz') ? `<div class="card"><h3><span class="tit">${ic('luz')}Luz</span></h3>${l && l.act == null ? `<p class="ayuda">Este mes tiene ${S_(l.monto)}${l.kwh != null ? ` por ${nk(l.kwh)} kWh` : ''}, sin lecturas. Llénalas solo si quieres volver a calcularlo.</p>` : ''}
+      <div class="dos">${campo('s-ant', 'Lectura anterior', l ? l.ant : prev?.luz.act, DIN + ' data-calc="reporte"')}${campo('s-act', 'Lectura actual', l?.act, DIN + ' data-calc="reporte"')}</div>
+      <p class="ayuda">${prev ? `El medidor quedó en ${nk(prev.luz.act)} en el reporte de ${nMes(prev.ym)}. Si lo cambiaron, escribe la lectura inicial del nuevo.` : 'Es el primer registro de este medidor: escribe la lectura con la que empezó el mes.'}</p>
+      ${campo('s-precio', 'Precio por kWh (S/)', l ? l.precio : precioPrevio(ym), DIN + ' data-calc="reporte" placeholder="0.80"')}
+      <div class="calc" id="s-luz" aria-live="polite"></div></div>` : ''}
+    ${monto('gas')}
+    ${no.length ? `<p class="ayuda">No paga ${nServ(no)}. Puedes cambiarlo en Inicio, al editar al inquilino.</p>` : ''}
+    <div class="dato"><span>Alquiler${cargos(c, ym).some(x => x.ym === ym && x.conc === 'gar') ? ' y garantía' : ''}</span><b>${S_(F.fijo)}</b></div>
+    <div class="total"><span>Total del mes</span><span id="s-tot"></span></div>${pie}<button class="btn pri" data-act="guardar-rep">Guardar y ver reporte</button>`);
+  calcReporte();
 }
-/* Propone el mismo reparto del último recibo de ese servicio. */
-function reparto(r) {
-  const serv = val('r-serv'), ym = val('r-ym') || S.ym, base = r || D.recibos.filter(x => x.serv === serv).sort((a, b) => b.ym.localeCompare(a.ym) || b.creado - a.creado)[0];
-  const modo = base?.modo || 'igual';
-  $('#r-reparto').innerHTML = `<label class="campo"><span>Cómo se reparte</span><select id="r-modo" data-calc="modo">${Object.entries(MODOS).map(([k, n]) => `<option value="${k}" ${k === modo ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    <span class="etq">Inmuebles incluidos en este recibo</span>${D.unidades.filter(u => !soloAlq(u.id) || r?.partes.some(p => p.unidad === u.id)).map(u => {
-      const p = base?.partes.find(p => p.unidad === u.id), c = servEn(u.id, ym), on = base ? !!p : c ? c.serv[serv] : false;
-      const peso = !p ? (modo === 'personas' ? 1 : '') : modo === 'manual' ? (r ? p.monto : '') : modo === 'consumo' ? (r ? p.peso : '') : p.peso;
-      return `<div class="linea" data-u="${esc(u.id)}"><input type="checkbox" id="r-u-${esc(u.id)}" data-calc="recibo" ${on ? 'checked' : ''}><label for="r-u-${esc(u.id)}">${esc(nUni(u))}<small></small></label><input data-calc="recibo" data-peso ${DIN} value="${esc(peso)}"></div>`;
-    }).join('')}<div class="total"><span>Repartido</span><span id="r-tot"></span></div>`;
-  calcRecibo();
+/* Lee la luz del formulario: null si no hay lectura actual, o {mal} si falta o no cuadra algo. */
+function leerLuz() {
+  const l = reg(con(F.rep), F.ym)?.luz, ant = leer(val('s-ant')), act = leer(val('s-act')), precio = leerPrecio(val('s-precio'));
+  if (!val('s-act')) return l && l.act == null ? l : null;
+  if (!(act >= 0)) return {mal: 'Revisa la lectura actual del medidor.'};
+  if (!(ant >= 0)) return {mal: 'Escribe la lectura anterior del medidor.'};
+  if (act < ant) return {mal: 'La lectura actual no puede ser menor que la anterior.'};
+  if (!(precio > 0)) return {mal: 'Escribe el precio por kWh.'};
+  const kwh = r2(act - ant); return {ant, act, kwh, precio, monto: costoLuz(kwh, precio)};
 }
-/* Quién paga la parte de un inmueble: su inquilino, o tú si está vacío o el servicio va incluido en el alquiler. */
-function pagador(u, serv, ym) {
-  const r = F.id && D.recibos.find(r => r.id === F.id), p = r && r.serv === serv && r.ym === ym && r.partes.find(p => p.unidad === u);
-  if (p?.contrato) return con(p.contrato);
-  const c = servEn(u, ym); return c && c.serv[serv] ? c : null;
+function calcReporte() {
+  const l = F.pide.includes('luz') ? leerLuz() : null, m = k => F.pide.includes(k) ? leer(val('s-' + k)) || 0 : 0;
+  if (F.pide.includes('luz')) $('#s-luz').innerHTML = !l ? 'Escribe la lectura actual para calcular el monto.' : l.mal ? esc(l.mal) : l.act == null ? `<b>${S_(l.monto)}</b>` : `<span>${nk(l.act)} − ${nk(l.ant)} = ${nk(l.kwh)} kWh</span><span>${nk(l.kwh)} kWh × ${nPrecio(l.precio)}</span><b>${S_(l.monto)}</b>`;
+  $('#s-tot').textContent = S_(suma([F.fijo, m('agua'), m('gas'), l?.monto || 0]));
 }
-function calcRecibo() {
-  const serv = val('r-serv'), ym = val('r-ym'), modo = val('r-modo'), total = leer(val('r-total')) || 0;
-  $('#r-pagf').hidden = !$('#r-pag').checked;
-  const ls = $$('#r-reparto .linea').map(el => ({el, unidad: el.dataset.u, on: $('[type=checkbox]', el).checked, inp: $('[data-peso]', el)}));
-  for (const l of ls) { l.inp.style.visibility = modo === 'igual' ? 'hidden' : ''; l.inp.disabled = !l.on; l.inp.placeholder = PIDE[modo] || ''; l.inp.setAttribute('aria-label', (PIDE[modo] || 'Parte') + ' de ' + nUni(uni(l.unidad))); l.peso = modo === 'igual' ? 1 : leer(l.inp.value); }
-  const act = ls.filter(l => l.on), montos = modo === 'manual' ? act.map(l => l.peso || 0) : repartir(total, act.map(l => l.peso > 0 ? l.peso : 0));
-  act.forEach((l, i) => { l.monto = montos[i]; });
-  for (const l of ls) { const c = YM.test(ym) ? pagador(l.unidad, serv, ym) : null; l.contrato = c?.id || null; $('small', l.el).textContent = l.on ? `${S_(l.monto)}, ${c ? c.nombre : 'a tu cargo'}` : 'No incluido'; }
-  $('#r-tot').textContent = S_(suma(montos));
-  return {serv, ym, modo, total, act};
+function guardarReporte() {
+  const c = con(F.rep), ym = F.ym, viejo = reg(c, ym), x = {contrato: c.id, ym, agua: null, gas: null, luz: null};
+  for (const k of ['agua', 'gas']) if (F.pide.includes(k) && val('s-' + k)) { x[k] = leer(val('s-' + k)); if (!(x[k] >= 0)) return error(`Revisa el monto de ${CONC[k].toLowerCase()}.`); }
+  if (F.pide.includes('luz')) { x.luz = leerLuz(); if (x.luz?.mal) return error(x.luz.mal); }
+  for (const k of SERV) { const p = pagadoEn(c.id, ym, k), n = montoServ(x, k); if (p && n !== montoServ(viejo, k) && (n || 0) < p) return error(`Ya pagó ${S_(p)} de ${CONC[k].toLowerCase()}. El monto no puede ser menor; elimina primero ese pago.`); }
+  if (SERV.every(k => montoServ(x, k) === null) && !viejo) return error('Escribe al menos un servicio.');
+  const sig = viejo?.luz?.act != null && x.luz?.act !== viejo.luz.act ? D.servicios.filter(s => s.ym > ym && s.luz?.ant === viejo.luz.act && con(s.contrato).unidad === c.unidad).sort((a, b) => a.ym.localeCompare(b.ym))[0] : null;
+  D.servicios = D.servicios.filter(s => s !== viejo); if (SERV.some(k => montoServ(x, k) !== null)) D.servicios.push(x);
+  cerrar(); guardar(sig ? '' : 'Reporte guardado').then(() => {
+    if (sig) return toast(`Guardado. Revisa ${nMes(sig.ym)}: usa la lectura que cambiaste.`);
+    if (reg(c, ym)) enviarReporte(c.id, ym);
+  });
 }
-function guardarRecibo() {
-  const {serv, ym, modo, total, act} = calcRecibo(), viejo = F.id ? D.recibos.find(r => r.id === F.id) : null;
-  if (!YM.test(ym)) return error('Elige el mes que se cobra.');
-  if (!(total > 0)) return error('Escribe el total del recibo.');
-  if (!act.length) return error('Marca al menos un inmueble.');
-  const sin = act.find(l => !(l.peso >= 0)); if (sin) return error(`Falta el dato de ${nUni(uni(sin.unidad))}. Puede ser 0.`);
-  const rep = suma(act.map(l => l.monto)); if (rep !== total) return error(`Lo repartido (${S_(rep)}) no coincide con el total del recibo (${S_(total)}).`);
-  if (viejo) { const q = conPago(viejo).find(p => viejo.ym !== ym || viejo.serv !== serv || !act.some(l => l.contrato === p.contrato)); if (q) return error(`${con(q.contrato).nombre} ya pagó este servicio. Elimina primero ese pago para cambiar el mes, el servicio o quitar su parte.`); }
-  const pag = $('#r-pag').checked ? val('r-fpag') : ''; if ($('#r-pag').checked && (!pag || pag > hoy())) return error('Revisa la fecha en que pagaste el recibo.');
-  const r = {id: F.id || uid(), creado: viejo?.creado || Date.now(), serv, ym, total, vence: val('r-vence'), modo, pagado: pag, partes: act.map(l => ({unidad: l.unidad, contrato: l.contrato, peso: l.peso, monto: l.monto}))};
-  if (viejo) D.recibos[D.recibos.indexOf(viejo)] = r; else D.recibos.push(r);
-  if (S.v === 'servicios') S.ym = ym;
-  cerrar(); guardar('Recibo guardado');
-}
-const conPago = r => r.partes.filter(p => p.contrato && pagadoEn(p.contrato, r.ym, r.serv) > 0);
-function borrarRecibo() {
-  const r = D.recibos.find(r => r.id === F.id), q = conPago(r)[0];
-  if (q) return error(`${con(q.contrato).nombre} ya pagó este servicio. Elimina primero ese pago.`);
-  confirmar('Eliminar recibo', `Se eliminará el recibo de ${CONC[r.serv]} de ${nMes(r.ym)} por ${S_(r.total)}. No se puede deshacer.`, 'Eliminar', () => { D.recibos = D.recibos.filter(x => x !== r); guardar('Recibo eliminado'); });
+/* ----- Historial de consumo de luz ----- */
+function hLuz(cid) {
+  const c = con(cid), ls = D.servicios.filter(s => s.contrato === cid && s.luz).sort((a, b) => b.ym.localeCompare(a.ym)), ks = ls.filter(s => s.luz.kwh != null).map(s => s.luz.kwh), max = Math.max(...ks, 1);
+  hoja('Historial de luz', `<p class="ayuda lineas"><b>${esc(c.nombre)}</b>\n${esc(nUni(uni(c.unidad)))}</p>
+    ${ks.length ? `<div class="tiles"><div class="tile"><span>Último consumo</span><b>${nk(ks[0])} kWh</b></div><div class="tile"><span>Promedio al mes</span><b>${nk(Math.round(suma(ks) / ks.length))} kWh</b></div></div>` : ''}
+    ${ls.length ? `<div class="card">${ls.map(({ym, luz: l}) => `<button class="hist" data-act="rep" data-id="${esc(cid)}" data-ym="${esc(ym)}"><span>${May(nMes(ym))}</span><b>${l.kwh != null ? nk(l.kwh) + ' kWh' : 'Sin kWh'}</b><i><u style="width:${(l.kwh || 0) / max * 100}%"></u></i><small>${l.act != null ? `Lectura ${nk(l.ant)} a ${nk(l.act)}<br>${nPrecio(l.precio)} por kWh` : 'Sin lecturas'}</small><small class="mon">${S_(l.monto)}</small></button>`).join('')}</div><p class="ayuda">Cada mes es el del cobro. Tócalo para corregirlo.</p>` : '<p class="vacio">Todavía no hay consumos registrados. Agrégalos en Reportes.</p>'}`);
 }
 
 /* ================= Archivos ================= */
@@ -547,14 +563,15 @@ function valida(x) {
     const f = v => Number.isFinite(v), us = new Set(x.unidades.map(u => u.id)), cs = new Set(x.contratos.map(c => c.id));
     return x.app === 'alquiler-servicios' && us.size > 0 && x.unidades.every(u => typeof u.nombre === 'string' && Number.isInteger(u.piso)) && Number.isInteger(x.cfg.sig)
       && x.contratos.every(c => us.has(c.unidad) && YM.test(c.desde) && (!c.hasta || YM.test(c.hasta)) && (!c.inicio || FECHA.test(c.inicio)) && (!c.salida || FECHA.test(c.salida)) && (x.v >= 2 ? !!c.inicio && !c.hasta === !c.salida : Number.isInteger(c.dia)) && c.serv && c.ajustes && c.tarifas.length && c.tarifas.every(t => f(t.monto) && YM.test(t.desde)))
-      && x.recibos.every(r => SERV.includes(r.serv) && YM.test(r.ym) && f(r.total) && r.partes.every(p => us.has(p.unidad) && f(p.monto) && (!p.contrato || cs.has(p.contrato))))
+      && (x.v >= 3 ? new Set(x.servicios.map(s => s.contrato + s.ym)).size === x.servicios.length && x.servicios.every(s => cs.has(s.contrato) && YM.test(s.ym) && [s.agua, s.gas].every(v => v === null || f(v)) && (s.luz === null || f(s.luz.monto) && ['ant', 'act', 'kwh', 'precio'].every(k => s.luz[k] === null || f(s.luz[k])) && (s.luz.act === null || f(s.luz.ant) && f(s.luz.kwh) && f(s.luz.precio)))) : x.recibos.every(r => SERV.includes(r.serv) && YM.test(r.ym) && f(r.total) && r.partes.every(p => us.has(p.unidad) && f(p.monto) && (!p.contrato || cs.has(p.contrato)))))
       && x.pagos.every(p => cs.has(p.contrato) && Number.isInteger(p.n) && /^\d{4}-\d\d-\d\d$/.test(p.fecha) && p.detalle.every(d => CONC[d.conc] && YM.test(d.ym) && f(d.monto)));
   } catch (e) { return false; }
 }
 async function restaurar(file) {
   let x; try { x = JSON.parse(await file.text()); } catch (e) { x = null; }
   if (!x || !valida(x)) return toast('Ese archivo no es una copia de esta app.');
-  confirmar('Cargar copia', `La copia tiene ${x.contratos.length} inquilinos, ${x.recibos.length} recibos y ${x.pagos.length} pagos. Reemplazará todo lo que hay ahora en este equipo.`, 'Reemplazar', () => { D = migrar(x); S.v = 'inicio'; S.con = ''; guardar('Copia cargada'); });
+  x = migrar(x);
+  confirmar('Cargar copia', `La copia tiene ${x.contratos.length} inquilinos, ${x.servicios.length} reportes y ${x.pagos.length} pagos. Reemplazará todo lo que hay ahora en este equipo.`, 'Reemplazar', () => { D = x; S.v = 'inicio'; S.con = ''; guardar('Copia cargada'); });
 }
 function csv() {
   const q = v => { v = String(v ?? ''); if (/^[=+\-@]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
@@ -579,10 +596,9 @@ const ACT = {
   'borrar-pago': () => { const p = D.pagos.find(p => p.id === F.pagoId); confirmar('Eliminar pago', `Se eliminará el pago de ${S_(suma(p.detalle.map(d => d.monto)))} del ${fNum(p.fecha)} y volverá a figurar como deuda. No se puede deshacer.`, 'Eliminar', () => { D.pagos = D.pagos.filter(x => x !== p); guardar('Pago eliminado'); }); },
   cobrar: hCuenta, 'img-enviar': enviarImg, 'img-guardar': () => bajar(F.nombre, 'image/jpeg', F.blob),
   'enviar-copia': enviarCopia, aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
-  reporte: d => { const c = con(S.con); hMensaje('Reporte de ' + nMes(d.ym), txtMes(c, d.ym), c.tel); },
-  'borrar-ejemplo': () => confirmar('Borrar datos de ejemplo', 'Se borrarán todos los inquilinos, recibos y pagos de este equipo para que empieces con los tuyos. No se puede deshacer.', 'Borrar todo', () => { D = NUEVO(); S.v = 'inicio'; S.con = ''; guardar('Listo para registrar tus datos'); }),
+  reporte: d => enviarReporte(d.id || S.con, d.ym), rep: d => hReporte(d.id, d.ym), 'guardar-rep': guardarReporte, luz: d => hLuz(d.id),
+  'borrar-ejemplo': () => confirmar('Borrar datos de ejemplo', 'Se borrarán todos los inquilinos, reportes y pagos de este equipo para que empieces con los tuyos. No se puede deshacer.', 'Borrar todo', () => { D = NUEVO(); S.v = 'inicio'; S.con = ''; guardar('Listo para registrar tus datos'); }),
   copiar: () => NAT ? NAT.copiar(F.txt) : navigator.clipboard.writeText(F.txt).then(() => toast('Texto copiado'), () => toast('No se pudo copiar. Mantén presionado el texto para copiarlo.')),
-  recibo: d => hRecibo(d.id), 'guardar-rec': guardarRecibo, 'borrar-rec': borrarRecibo,
   cerrar, confirmar: () => { const f = alConfirmar; cerrar(); f && f(); },
   respaldo, restaurar: () => $('#f-restaurar').click(), csv,
   'guardar-pago': () => { D.cfg.datosPago = val('a-pago'); guardar('Datos guardados'); },
@@ -593,10 +609,9 @@ document.addEventListener('keydown', e => {
   if ($('#hoja').hidden) return; if (e.key === 'Escape') return cerrar();
   if (e.key === 'Tab') { const f = $$('#hoja button, #hoja a, #hoja input, #hoja select, #hoja summary').filter(x => !x.disabled && x.offsetParent), a = e.shiftKey ? f[0] : f[f.length - 1]; if (document.activeElement === a) { e.preventDefault(); (e.shiftKey ? f[f.length - 1] : f[0]).focus(); } }
 });
-document.addEventListener('input', e => { const k = e.target.dataset.calc; if (k === 'pago') calcPago(); else if (k === 'meses') cambiaMeses(); else if (k === 'recibo') calcRecibo(); else if (k === 'serv') reparto();
+document.addEventListener('input', e => { const k = e.target.dataset.calc; if (k === 'pago') calcPago(); else if (k === 'meses') cambiaMeses(); else if (k === 'reporte') calcReporte();
   else if (k === 'garantia') F.gar = true; else if (k === 'alquiler') { if (!F.id && !F.gar) $('#c-gar').value = $('#c-alq').value; }
-  else if (k === 'ingreso') { txtDia(); if (!F.id && FECHA.test(val('c-ini'))) { const m = val('c-ini').slice(0, 7); $('#c-desde').value = m > mesHoy() ? m : mesHoy(); } }
-  else if (k === 'modo') { $$('[data-peso]').forEach(i => { i.value = val('r-modo') === 'personas' ? 1 : ''; }); calcRecibo(); } });
+  else if (k === 'ingreso') { txtDia(); if (!F.id && FECHA.test(val('c-ini'))) { const m = val('c-ini').slice(0, 7); $('#c-desde').value = m > mesHoy() ? m : mesHoy(); } } });
 $('#f-restaurar').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) restaurar(f); });
 /* Al volver a la app se releen los datos, por si se cambiaron en otra pestaña o cambió el día. */
 document.addEventListener('visibilitychange', () => { if (!document.hidden && db && $('#hoja').hidden && S.v !== 'ajustes') cargar().then(pintar); });
