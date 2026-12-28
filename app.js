@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres, recibos de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.6.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '1.7.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -161,14 +161,18 @@ function vInicio() {
 const wa = (tel, txt) => { let n = (tel || '').replace(/\D/g, ''); if (n.length === 9) n = '51' + n; return `https://wa.me/${n}?text=${encodeURIComponent(txt)}`; };
 /* Detalle de la deuda: solo los meses con algo por pagar, del más reciente al más antiguo. */
 const MAX_MESES = 6;   // los más antiguos se resumen en un solo cuadro
-function cuenta(c) {
-  const cs = cargos(c), meses = [...new Set(cs.filter(x => x.saldo > 0).map(x => x.ym))].reverse().map(ym => { const xs = cs.filter(x => x.ym === ym); return {ym, xs, falta: suma(xs.map(x => x.saldo))}; });
-  const corte = meses.length > MAX_MESES ? MAX_MESES - 1 : meses.length;
-  return {meses: meses.slice(0, corte), viejos: meses.slice(corte), todos: meses, total: suma(meses.map(m => m.falta))};
+/* n = 0: solo los meses con deuda. n > 0: los últimos n meses, pagados o no; lo que se deba de antes va resumido, para que el total siempre sea la deuda completa. */
+function cuenta(c, n = 0) {
+  const cs = cargos(c), meses = [...new Set(cs.map(x => x.ym))].reverse().map(ym => { const xs = cs.filter(x => x.ym === ym); return {ym, xs, falta: suma(xs.map(x => x.saldo)), monto: suma(xs.map(x => x.monto))}; });
+  const deben = meses.filter(m => m.falta > 0), total = suma(deben.map(m => m.falta));
+  if (n && n <= 3) return {meses: meses.slice(0, n), pagados: [], viejos: meses.slice(n).filter(m => m.falta > 0), total};
+  // desde 4 meses los pagados van en un solo cuadro: una imagen muy larga no se lee en WhatsApp
+  const pagados = meses.slice(0, n).filter(m => !m.falta), corte = deben.length > MAX_MESES ? MAX_MESES - 1 : deben.length;
+  return {meses: deben.slice(0, corte), pagados, viejos: deben.slice(corte), total};
 }
 /* Dibuja el detalle como imagen, con un cuadro por mes (WhatsApp no muestra tablas en los mensajes). */
-function imgCuenta(c) {
-  const q = cuenta(c), W = 1080, M = 48, P = 32, A = M + P, X = W - M - P, cv = document.createElement('canvas'), g = cv.getContext('2d');
+function imgCuenta(c, n = 0) {
+  const q = cuenta(c, n), W = 1080, M = 48, P = 32, A = M + P, X = W - M - P, cv = document.createElement('canvas'), g = cv.getContext('2d');
   const TX = '#1b1d33', SUB = '#5b5e78', PRI = '#34397f', SUAVE = '#e6e7f4', LIN = '#dcdde8', MAL = '#b3261e', BIEN = '#1b7a43';
   const f = (t, neg) => { g.font = `${neg ? 700 : 400} ${t}px system-ui, Roboto, "Segoe UI", sans-serif`; };
   const t = (s, x, y, tam, col = TX, neg = false, al = 'left') => { f(tam, neg); g.fillStyle = col; g.textAlign = al; g.fillText(s, x, y); };
@@ -177,21 +181,22 @@ function imgCuenta(c) {
   const dibujar = () => {
     let y; g.fillStyle = '#fff'; g.fillRect(0, 0, W, cv.height);
     f(48, true); const nom = partir(c.nombre, W - 2 * M), alto = 168 + nom.length * 58; g.fillStyle = PRI; g.fillRect(0, 0, W, alto);
-    t('Detalle por pagar', M, 70, 34, '#fff'); t('Al ' + fNum(hoy()), W - M, 70, 34, '#fff', false, 'right');
+    t(q.total ? 'Detalle por pagar' : 'Detalle de pagos', M, 70, 34, '#fff'); t('Al ' + fNum(hoy()), W - M, 70, 34, '#fff', false, 'right');
     nom.forEach((l, i) => t(l, M, 136 + i * 58, 48, '#fff', true)); t(nUni(uni(c.unidad)), M, alto - 32, 34, '#fff');
     y = alto + 48;
     // Un cuadro: cabecera, filas y lo que falta
-    const cuadro = (tit, der, sub, filas, pie, monto) => {
+    const cuadro = (tit, der, sub, filas, pie, monto, colPie = MAL) => {
       const y0 = y; g.fillStyle = SUAVE; g.fillRect(M, y, W - 2 * M, 84); t(tit, A, y + 56, 42, PRI, true); if (der) t(der, X, y + 54, 32, TX, true, 'right'); y += 84;
       if (sub) { y += 44; sub.split('\n').forEach(l => { t(l, A, y, 28, SUB); y += 38; }); y -= 24; }
       filas.forEach(([a, nota, b, col]) => { y += 54; t(a, A, y, 38); t(b, X, y, 38, col || TX, !col, 'right'); if (nota) { y += 38; t(nota, A, y, 28, SUB); } y += 22; raya(y); });
-      if (pie) { y += 60; t(pie, A, y, 38, TX, true); t(S_(monto), X, y, 42, MAL, true, 'right'); y += 30; }
+      if (pie) { y += 60; t(pie, A, y, 38, TX, true); t(S_(monto), X, y, 42, colPie, true, 'right'); y += 30; }
       g.strokeStyle = '#b8bace'; g.lineWidth = 3; g.strokeRect(M, y0, W - 2 * M, y - y0); y += 40;
     };
     q.meses.forEach(m => cuadro(May(nMes(m.ym)), 'Fecha de pago: ' + fNum(vence(c, m.ym)), txtPeriodo(c, m.ym, m.xs),
-      m.xs.map(x => x.saldo ? [CONC[x.conc], x.pagado ? `Pagaste ${S_(x.pagado)} de ${S_(x.monto)}` : '', S_(x.saldo)] : [CONC[x.conc], '', 'Pagado', BIEN]), 'Falta de ' + MESES[+m.ym.slice(5) - 1], m.falta));
+      m.xs.map(x => x.saldo ? [CONC[x.conc], x.pagado ? `Pagaste ${S_(x.pagado)} de ${S_(x.monto)}` : '', S_(x.saldo)] : [CONC[x.conc], n ? S_(x.monto) : '', 'Pagado', BIEN]), (m.falta ? 'Falta de ' : 'Pagado de ') + MESES[+m.ym.slice(5) - 1], m.falta || m.monto, m.falta ? MAL : BIEN));
     if (q.viejos.length) cuadro('Meses anteriores', '', '', q.viejos.map(m => [May(nMes(m.ym)), '', S_(m.falta)]), 'Falta de estos meses', suma(q.viejos.map(m => m.falta)));
-    // Total: la suma de los cuadros
+    if (q.pagados.length) cuadro('Meses pagados', '', '', q.pagados.map(m => [May(nMes(m.ym)), '', S_(m.monto), BIEN]), 'Total pagado', suma(q.pagados.map(m => m.monto)), BIEN);
+    // Total: lo que falta en todos los cuadros
     g.fillStyle = q.total ? '#fbe7e5' : '#e2f3e8'; g.fillRect(M, y, W - 2 * M, 132); t(q.total ? 'TOTAL POR PAGAR' : 'ESTÁS AL DÍA', A, y + 82, 42, q.total ? MAL : BIEN, true); t(S_(q.total), X, y + 86, 60, q.total ? MAL : BIEN, true, 'right'); y += 132;
     if (D.cfg.datosPago && q.total) { y += 64; t('Cómo pagar', M, y, 36, PRI, true); y += 50; f(36); partir(D.cfg.datosPago, W - 2 * M).forEach(l => { t(l, M, y, 36); y += 48; }); y -= 30; }
     return y + 48;
@@ -199,16 +204,32 @@ function imgCuenta(c) {
   cv.width = W; cv.height = 10; cv.height = Math.ceil(dibujar()); dibujar();
   return new Promise((ok, mal) => cv.toBlob(b => b ? ok(b) : mal(new Error('imagen')), 'image/jpeg', .92));
 }
-async function hCuenta() {
-  const c = con(S.con); let blob; toast('Creando la imagen…');
-  try { blob = await imgCuenta(c); } catch (e) { return toast('No se pudo crear la imagen. Inténtalo de nuevo.'); }
-  if (S.v !== 'unidad' || S.con !== c.id || !$('#hoja').hidden) return;   // ya se abrió otra cosa
-  $('#toast').classList.remove('on');
-  F = {blob, nombre: `Detalle por pagar ${c.nombre.replace(/[^\p{L}\p{N} ]/gu, '')} ${hoy()}.jpg`, corto: `Hola, ${c.nombre}. Te envío el detalle de lo que falta pagar al ${fNum(hoy())}. Total por pagar: ${S_(cuenta(c).total)}.`};
-  const arch = new File([blob], F.nombre, {type: 'image/jpeg'}), puede = NAT || navigator.canShare?.({files: [arch]}); F.arch = arch;
+async function crearCuenta(c, n) {
+  const blob = await imgCuenta(c, n), total = cuenta(c, n).total, nombre = `${total ? 'Detalle por pagar' : 'Detalle de pagos'} ${c.nombre.replace(/[^\p{L}\p{N} ]/gu, '')} ${hoy()}.jpg`;
   const url = URL.createObjectURL(blob); setTimeout(() => URL.revokeObjectURL(url), 60000);
-  hoja('Detalle de la deuda', `${puede ? '<button class="btn pri" data-act="img-enviar">Enviar imagen por WhatsApp</button>' : ''}<button class="btn ${puede ? '' : 'pri'}" data-act="img-guardar">Guardar imagen</button>
-    <img class="cuenta" src="${url}" alt="${esc(F.corto)}">`);
+  return {blob, url, nombre, arch: new File([blob], nombre, {type: 'image/jpeg'}),
+    corto: `Hola, ${c.nombre}. ${total ? `Te envío el detalle de lo que falta pagar al ${fNum(hoy())}. Total por pagar: ${S_(total)}.` : `Te envío el detalle de tus pagos al ${fNum(hoy())}. Estás al día.`}`};
+}
+async function hCuenta() {
+  const c = con(S.con); let f; toast('Creando la imagen…');
+  const hay = new Set(cargos(c).map(x => x.ym)).size, debe = deuda(c) > 0;
+  try { f = await crearCuenta(c, debe ? 0 : 1); } catch (e) { return toast('No se pudo crear la imagen. Inténtalo de nuevo.'); }
+  if (S.v !== 'unidad' || S.con !== c.id || !$('#hoja').hidden) return;   // ya se abrió otra cosa
+  $('#toast').classList.remove('on'); F = f;
+  const puede = NAT || navigator.canShare?.({files: [F.arch]});
+  const ops = [...(debe ? [[0, 'Solo los meses que debe']] : []), ...[1, 2, 3, 4, 5, 6, 9, 12].filter(n => n <= hay).map(n => [n, n === 1 ? 'Último mes' : `Últimos ${n} meses`])];
+  hoja(debe ? 'Detalle de la deuda' : 'Detalle de pagos', `<label class="campo"><span>Meses a incluir</span><select id="d-meses" data-calc="meses">${ops.map(([n, t]) => `<option value="${n}">${t}</option>`).join('')}</select></label>
+    ${puede ? '<button class="btn pri" data-act="img-enviar">Enviar imagen por WhatsApp</button>' : ''}<button class="btn ${puede ? '' : 'pri'}" data-act="img-guardar">Guardar imagen</button>
+    <img class="cuenta" src="${F.url}" alt="${esc(F.corto)}">`);
+}
+/* Cambia la imagen al elegir otra cantidad de meses. Los botones esperan a la nueva, para no enviar la anterior. */
+async function cambiaMeses() {
+  const sel = $('#d-meses'), n = sel.value, bs = $$('#hoja .btn'); bs.forEach(b => b.disabled = true);
+  try {
+    const f = await crearCuenta(con(S.con), +n);
+    if (!sel.isConnected || sel.value !== n) return;   // se cerró o ya eligió otra cantidad
+    F = f; const im = $('.cuenta'); im.src = f.url; im.alt = f.corto; bs.forEach(b => b.disabled = false);
+  } catch (e) { toast('No se pudo crear la imagen. Inténtalo de nuevo.'); }
 }
 async function enviarImg() {
   if (NAT) { if (!(await aNativo(F.nombre, 'image/jpeg', F.blob) && NAT.compartir(F.corto))) toast('No se pudo compartir la imagen.'); return; }
@@ -250,7 +271,7 @@ function vUnidad() {
       <span class="ayuda">Por pagar hasta ${nMes(mesHoy())}</span><div class="deuda">${S_(d)}</div>
       ${c.hasta ? `<p class="ayuda">Fecha de salida: ${fNum(c.salida)}.</p>` : ''}${c.desde > mesHoy() ? `<p class="ayuda">Se cobra desde ${nMes(c.desde)}.</p>` : ''}
       <button class="btn pri" data-act="pagar">Registrar pago</button>
-      ${d ? `<button class="btn" data-act="cobrar">Enviar detalle de la deuda</button>` : ''}
+      ${d || cargos(c).length ? `<button class="btn" data-act="cobrar">${d ? 'Enviar detalle de la deuda' : 'Enviar detalle de pagos'}</button>` : ''}
       <details><summary>Datos del contrato</summary>
       ${[['Alquiler actual', S_(renta(c, mesHoy()))], ['Fecha de pago', `El ${+c.inicio.slice(8)} de cada mes`], ['Teléfono', c.tel], ['DNI', c.dni], ['Ingreso', fNum(c.inicio)], ['Garantía', c.garantia ? S_(c.garantia) + (c.garDevuelta ? ' (devuelta)' : '') : ''], ['Servicios que paga', soloAlq(c.unidad) ? 'Solo alquiler' : SERV.filter(s => c.serv[s]).map(s => CONC[s]).join(', ') || 'Ninguno'], ['Nota', c.nota]].filter(x => x[1]).map(([a, b]) => `<div class="dato"><span>${a}</span><b>${esc(b)}</b></div>`).join('')}</details></div>
       <h2 class="sec">Meses</h2>${abiertos.map(bloque).join('') || '<p class="vacio">Todavía no hay cobros.</p>'}
@@ -565,7 +586,7 @@ document.addEventListener('keydown', e => {
   if ($('#hoja').hidden) return; if (e.key === 'Escape') return cerrar();
   if (e.key === 'Tab') { const f = $$('#hoja button, #hoja a, #hoja input, #hoja select, #hoja summary').filter(x => !x.disabled && x.offsetParent), a = e.shiftKey ? f[0] : f[f.length - 1]; if (document.activeElement === a) { e.preventDefault(); (e.shiftKey ? f[f.length - 1] : f[0]).focus(); } }
 });
-document.addEventListener('input', e => { const k = e.target.dataset.calc; if (k === 'pago') calcPago(); else if (k === 'recibo') calcRecibo(); else if (k === 'serv') reparto();
+document.addEventListener('input', e => { const k = e.target.dataset.calc; if (k === 'pago') calcPago(); else if (k === 'meses') cambiaMeses(); else if (k === 'recibo') calcRecibo(); else if (k === 'serv') reparto();
   else if (k === 'garantia') F.gar = true; else if (k === 'alquiler') { if (!F.id && !F.gar) $('#c-gar').value = $('#c-alq').value; }
   else if (k === 'ingreso') { txtDia(); if (!F.id && FECHA.test(val('c-ini'))) { const m = val('c-ini').slice(0, 7); $('#c-desde').value = m > mesHoy() ? m : mesHoy(); } }
   else if (k === 'modo') { $$('[data-peso]').forEach(i => { i.value = val('r-modo') === 'personas' ? 1 : ''; }); calcRecibo(); } });
