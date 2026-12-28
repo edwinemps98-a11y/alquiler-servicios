@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres, recibos de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.4.1';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '1.5.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -159,66 +159,49 @@ function vInicio() {
 }
 
 const wa = (tel, txt) => { let n = (tel || '').replace(/\D/g, ''); if (n.length === 9) n = '51' + n; return `https://wa.me/${n}?text=${encodeURIComponent(txt)}`; };
-/* Estado de cuenta: último pago, cobros del mes y deudas de meses anteriores. */
+/* Detalle de la deuda: solo los meses con algo por pagar, del más reciente al más antiguo. */
+const MAX_MESES = 6;   // los más antiguos se resumen en un solo cuadro
 function cuenta(c) {
-  const ym = mesHoy(), ps = pendientes(c), mes = cargos(c).filter(x => x.ym === ym), antes = ps.filter(x => x.ym < ym);
-  const meses = [...new Set(antes.map(x => x.ym))].map(m => { const xs = antes.filter(x => x.ym === m); return {n: May(nMes(m)), que: xs.map(x => CONC[x.conc]).join(', '), v: suma(xs.map(x => x.saldo))}; });
-  const pago = D.pagos.filter(p => p.contrato === c.id).sort((a, b) => a.fecha.localeCompare(b.fecha) || a.n - b.n).pop();
-  return {ym, mes, meses, pago, delMes: suma(mes.map(x => x.saldo)), deAntes: suma(antes.map(x => x.saldo)), total: suma(ps.map(x => x.saldo))};
+  const cs = cargos(c), meses = [...new Set(cs.filter(x => x.saldo > 0).map(x => x.ym))].reverse().map(ym => { const xs = cs.filter(x => x.ym === ym); return {ym, xs, falta: suma(xs.map(x => x.saldo))}; });
+  const corte = meses.length > MAX_MESES ? MAX_MESES - 1 : meses.length;
+  return {meses: meses.slice(0, corte), viejos: meses.slice(corte), todos: meses, total: suma(meses.map(m => m.falta))};
 }
 function txtCobro(c) {
-  const q = cuenta(c), de = p => p.detalle.map(d => `${CONC[d.conc]} de ${nMes(d.ym)}`).join(', ');
-  return `Hola, ${c.nombre}. Te envío tu estado de cuenta de ${nUni(uni(c.unidad))} al ${fNum(hoy())}.\n\n*Último pago*\n${q.pago ? `${fNum(q.pago.fecha)}: ${S_(suma(q.pago.detalle.map(d => d.monto)))} (${de(q.pago)})` : 'Aún no hay pagos registrados.'}`
-    + (q.mes.length ? `\n\n*${May(nMes(q.ym))}*\nFecha de pago: ${fNum(q.mes[0].vence)}\n${q.mes.map(x => `• ${CONC[x.conc]}: ${!x.saldo ? 'pagado' : `${S_(x.saldo)}${x.pagado ? ` (falta de ${S_(x.monto)})` : ''}`}`).join('\n')}` : '')
-    + (q.meses.length ? `\n\n*Deudas de meses anteriores*\n${q.meses.map(m => `• ${m.n}: ${S_(m.v)} (${m.que})`).join('\n')}` : '')
-    + `\n\n*TOTAL POR PAGAR: ${S_(q.total)}*${D.cfg.datosPago ? '\n\n' + D.cfg.datosPago : ''}`;
+  const q = cuenta(c), linea = x => `${!x.saldo ? '✅' : '•'} ${CONC[x.conc]}: ${!x.saldo ? 'pagado' : S_(x.saldo)}${x.saldo && x.pagado ? ` (pagaste ${S_(x.pagado)} de ${S_(x.monto)})` : ''}`;
+  return `Hola, ${c.nombre}. Este es el detalle de lo que falta pagar de ${nUni(uni(c.unidad))} al ${fNum(hoy())}:\n\n`
+    + q.meses.map(m => `*${nMes(m.ym).toUpperCase()}*\nFecha de pago: ${fNum(vence(c, m.ym))}\n${m.xs.map(linea).join('\n')}\n*Falta de ${nMes(m.ym)}: ${S_(m.falta)}*`).join('\n\n')
+    + (q.viejos.length ? `\n\n*MESES ANTERIORES*\n${q.viejos.map(m => `• ${May(nMes(m.ym))}: ${S_(m.falta)}`).join('\n')}` : '')
+    + `\n\n*TOTAL POR PAGAR: ${S_(q.total)}*${D.cfg.datosPago ? '\n\n*Cómo pagar*\n' + D.cfg.datosPago : ''}`;
 }
-/* Dibuja el estado de cuenta como imagen (WhatsApp no muestra tablas en los mensajes). */
+/* Dibuja el detalle como imagen, con un cuadro por mes (WhatsApp no muestra tablas en los mensajes). */
 function imgCuenta(c) {
-  const q = cuenta(c), W = 1080, M = 56, X = W - M, cv = document.createElement('canvas'), g = cv.getContext('2d');
-  const TX = '#1b1d33', SUB = '#5b5e78', PRI = '#34397f', PISTA = '#d5d7ec', LIN = '#dcdde8', MAL = '#b3261e', BIEN = '#1b7a43';
+  const q = cuenta(c), W = 1080, M = 48, P = 32, A = M + P, X = W - M - P, cv = document.createElement('canvas'), g = cv.getContext('2d');
+  const TX = '#1b1d33', SUB = '#5b5e78', PRI = '#34397f', SUAVE = '#e6e7f4', LIN = '#dcdde8', MAL = '#b3261e', BIEN = '#1b7a43';
   const f = (t, neg) => { g.font = `${neg ? 700 : 400} ${t}px system-ui, Roboto, "Segoe UI", sans-serif`; };
   const t = (s, x, y, tam, col = TX, neg = false, al = 'left') => { f(tam, neg); g.fillStyle = col; g.textAlign = al; g.fillText(s, x, y); };
   const partir = (s, ancho) => String(s).split('\n').flatMap(l => { const o = ['']; for (let w of l.split(' ')) { while (g.measureText(w).width > ancho) { let k = w.length; while (g.measureText(w.slice(0, k)).width > ancho) k--; if (o[o.length - 1]) o.push(''); o[o.length - 1] = w.slice(0, k); o.push(''); w = w.slice(k); } const u = o[o.length - 1], n = u ? u + ' ' + w : w; if (g.measureText(n).width > ancho) o.push(w); else o[o.length - 1] = n; } return o; });
-  const caja = (x, y, w, h, r, col) => { if (w <= 0) return; g.fillStyle = col; g.beginPath(); r = Math.min(r, w / 2); g.moveTo(x, y); g.lineTo(x + w - r, y); g.arcTo(x + w, y, x + w, y + r, r); g.lineTo(x + w, y + h - r); g.arcTo(x + w, y + h, x + w - r, y + h, r); g.lineTo(x, y + h); g.closePath(); g.fill(); };
-  const raya = (y, col = LIN, h = 2) => { g.fillStyle = col; g.fillRect(M, y, W - 2 * M, h); };
+  const raya = y => { g.fillStyle = LIN; g.fillRect(A, y, X - A, 2); };
   const dibujar = () => {
     let y; g.fillStyle = '#fff'; g.fillRect(0, 0, W, cv.height);
     f(48, true); const nom = partir(c.nombre, W - 2 * M), alto = 168 + nom.length * 58; g.fillStyle = PRI; g.fillRect(0, 0, W, alto);
-    t('Estado de cuenta', M, 70, 34, '#fff'); t('Al ' + fNum(hoy()), X, 70, 34, '#fff', false, 'right');
+    t('Detalle por pagar', M, 70, 34, '#fff'); t('Al ' + fNum(hoy()), W - M, 70, 34, '#fff', false, 'right');
     nom.forEach((l, i) => t(l, M, 136 + i * 58, 48, '#fff', true)); t(nUni(uni(c.unidad)), M, alto - 32, 34, '#fff');
-    y = alto + 66; t('Total por pagar', M, y, 34, SUB); y += 88; t(S_(q.total), M, y, 88, TX, true); y += 96;
-    const titulo = (a, b) => { t(a, M, y, 40, PRI, true); if (b) t(b, X, y, 30, SUB, false, 'right'); y += 22; raya(y, PRI, 3); y += 52; };
-    // 1. Último pago
-    titulo('Último pago', q.pago ? `${fNum(q.pago.fecha)}, ${q.pago.metodo}` : '');
-    if (!q.pago) { t('Aún no hay pagos registrados.', M, y, 34, SUB); y += 40; }
-    else {
-      const d = q.pago.detalle, ver = d.length > 6 ? d.slice(0, 5) : d, resto = d.slice(ver.length), fila = (a, b) => { t(a, M, y, 34); t(b, X, y, 34, TX, false, 'right'); y += 22; raya(y); y += 44; };
-      ver.forEach(x => fila(`${CONC[x.conc]} de ${nMes(x.ym)}`, S_(x.monto))); if (resto.length) fila(`Otros ${resto.length} conceptos`, S_(suma(resto.map(x => x.monto))));
-      t('Total pagado', M, y, 34, TX, true); t(S_(suma(d.map(x => x.monto))), X, y, 34, TX, true, 'right'); y += 40;
-    }
-    y += 62;
-    // 2. Cobros del mes, con barra de avance
-    if (q.mes.length) {
-      const v = q.mes[0].vence, C = [560, 770, X], tm = suma(q.mes.map(x => x.monto)), pg = r2(tm - q.delMes);
-      titulo(May(nMes(q.ym)), 'Fecha de pago: ' + fNum(v)); f(28); partir(txtPeriodo(c, q.ym, q.mes), W - 2 * M).forEach(l => { t(l, M, y - 8, 28, SUB); y += 38; }); y += 14;
-      ['Monto', 'Pagado', 'Falta'].forEach((h, i) => t(h, C[i], y, 30, SUB, false, 'right')); t('Concepto', M, y, 30, SUB); y += 20; raya(y); y += 46;
-      const fila = (a, l, neg) => { t(a, M, y, 34, TX, neg); l.forEach((b, i) => t(num(b), C[i], y, 34, TX, neg || i === 2 && b > 0, 'right')); y += 22; };
-      q.mes.forEach(x => { fila(CONC[x.conc], [x.monto, Math.min(x.pagado, x.monto), x.saldo]); raya(y); y += 44; }); fila('Total (S/)', [tm, pg, q.delMes], true); y += 22;
-      const an = W - 2 * M, w = tm ? an * pg / tm : 0; caja(M, y, an, 28, 8, PISTA); if (pg) caja(M, y, Math.max(w, 8), 28, 8, PRI); y += 66;
-      t(`Pagado ${Math.floor(tm ? pg / tm * 100 : 100)}%`, M, y, 30, SUB); t(q.delMes ? 'Falta ' + S_(q.delMes) : 'Mes pagado', X, y, 30, q.delMes ? SUB : BIEN, !q.delMes, 'right'); y += 84;
-    }
-    // 3. Deudas de meses anteriores: tabla con una barra por mes
-    titulo('Deudas de meses anteriores');
-    if (!q.meses.length) { t('No tienes deudas de meses anteriores.', M, y, 34, SUB); y += 40; }
-    else {
-      const n = q.meses.length, l = n > 12 ? [{n: `${n - 11} meses anteriores`, que: 'Antes de ' + q.meses[n - 11].n.toLowerCase(), v: suma(q.meses.slice(0, n - 11).map(m => m.v)), grupo: true}, ...q.meses.slice(-11)] : q.meses, max = Math.max(...l.filter(m => !m.grupo).map(m => m.v)), x0 = 480, an = 320;
-      l.forEach(m => { t(m.n, M, y, 34); if (n > 1 && !m.grupo) caja(x0, y - 25, Math.max(8, an * m.v / max), 28, 8, PRI); t(S_(m.v), X, y, 34, TX, true, 'right'); y += 42; f(28); partir(m.que, W - 2 * M).forEach(z => { t(z, M, y, 28, SUB); y += 36; }); y -= 14; raya(y); y += 46; });
-      t('Total de meses anteriores', M, y, 34, TX, true); t(S_(q.deAntes), X, y, 34, TX, true, 'right'); y += 40;
-    }
-    y += 40; g.fillStyle = q.total ? '#fbe7e5' : '#e2f3e8'; g.fillRect(M, y, W - 2 * M, 104); t(q.total ? 'TOTAL POR PAGAR' : 'ESTÁS AL DÍA', M + 28, y + 66, 38, q.total ? MAL : BIEN, true); t(S_(q.total), X - 28, y + 68, 48, q.total ? MAL : BIEN, true, 'right'); y += 104;
-    if (D.cfg.datosPago && q.total) { y += 64; t('Cómo pagar', M, y, 32, SUB, true); y += 46; f(34); partir(D.cfg.datosPago, W - 2 * M).forEach(l => { t(l, M, y, 34); y += 46; }); y -= 30; }
-    return y + 56;
+    y = alto + 48;
+    // Un cuadro: cabecera, filas y lo que falta
+    const cuadro = (tit, der, sub, filas, pie, monto) => {
+      const y0 = y; g.fillStyle = SUAVE; g.fillRect(M, y, W - 2 * M, 84); t(tit, A, y + 56, 42, PRI, true); if (der) t(der, X, y + 54, 32, TX, true, 'right'); y += 84;
+      if (sub) { y += 44; sub.split('\n').forEach(l => { t(l, A, y, 28, SUB); y += 38; }); y -= 24; }
+      filas.forEach(([a, nota, b, col]) => { y += 54; t(a, A, y, 38); t(b, X, y, 38, col || TX, !col, 'right'); if (nota) { y += 38; t(nota, A, y, 28, SUB); } y += 22; raya(y); });
+      if (pie) { y += 60; t(pie, A, y, 38, TX, true); t(S_(monto), X, y, 42, MAL, true, 'right'); y += 30; }
+      g.strokeStyle = '#b8bace'; g.lineWidth = 3; g.strokeRect(M, y0, W - 2 * M, y - y0); y += 40;
+    };
+    q.meses.forEach(m => cuadro(May(nMes(m.ym)), 'Fecha de pago: ' + fNum(vence(c, m.ym)), txtPeriodo(c, m.ym, m.xs),
+      m.xs.map(x => x.saldo ? [CONC[x.conc], x.pagado ? `Pagaste ${S_(x.pagado)} de ${S_(x.monto)}` : '', S_(x.saldo)] : [CONC[x.conc], '', 'Pagado', BIEN]), 'Falta de ' + MESES[+m.ym.slice(5) - 1], m.falta));
+    if (q.viejos.length) cuadro('Meses anteriores', '', '', q.viejos.map(m => [May(nMes(m.ym)), '', S_(m.falta)]), 'Falta de estos meses', suma(q.viejos.map(m => m.falta)));
+    // Total: la suma de los cuadros
+    g.fillStyle = q.total ? '#fbe7e5' : '#e2f3e8'; g.fillRect(M, y, W - 2 * M, 132); t(q.total ? 'TOTAL POR PAGAR' : 'ESTÁS AL DÍA', A, y + 82, 42, q.total ? MAL : BIEN, true); t(S_(q.total), X, y + 86, 60, q.total ? MAL : BIEN, true, 'right'); y += 132;
+    if (D.cfg.datosPago && q.total) { y += 64; t('Cómo pagar', M, y, 36, PRI, true); y += 50; f(36); partir(D.cfg.datosPago, W - 2 * M).forEach(l => { t(l, M, y, 36); y += 48; }); y -= 30; }
+    return y + 48;
   };
   cv.width = W; cv.height = 10; cv.height = Math.ceil(dibujar()); dibujar();
   return new Promise((ok, mal) => cv.toBlob(b => b ? ok(b) : mal(new Error('imagen')), 'image/jpeg', .92));
@@ -226,7 +209,7 @@ function imgCuenta(c) {
 async function hCuenta() {
   const c = con(S.con), txt = txtCobro(c); let blob;
   try { blob = await imgCuenta(c); } catch (e) { return hMensaje('Detalle de la deuda', txt, c.tel); }
-  F = {txt, blob, nombre: `Estado de cuenta ${c.nombre.replace(/[^\p{L}\p{N} ]/gu, '')} ${hoy()}.jpg`, corto: `Hola, ${c.nombre}. Te envío tu estado de cuenta al ${fNum(hoy())}. Total por pagar: ${S_(cuenta(c).total)}.`};
+  F = {txt, blob, nombre: `Detalle por pagar ${c.nombre.replace(/[^\p{L}\p{N} ]/gu, '')} ${hoy()}.jpg`, corto: `Hola, ${c.nombre}. Te envío el detalle de lo que falta pagar al ${fNum(hoy())}. Total por pagar: ${S_(cuenta(c).total)}.`};
   const arch = new File([blob], F.nombre, {type: 'image/jpeg'}), puede = NAT || navigator.canShare?.({files: [arch]}); F.arch = arch;
   const url = URL.createObjectURL(blob); setTimeout(() => URL.revokeObjectURL(url), 60000);
   hoja('Detalle de la deuda', `${puede ? '<button class="btn pri" data-act="img-enviar">Enviar imagen por WhatsApp</button>' : ''}<button class="btn ${puede ? '' : 'pri'}" data-act="img-guardar">Guardar imagen</button>
