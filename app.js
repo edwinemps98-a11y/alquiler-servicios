@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres, recibos de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.3.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '1.4.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -33,13 +33,26 @@ function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('o
 
 /* ================= Datos ================= */
 const NUEVO = () => ({
-  app: 'alquiler-servicios', v: 1,
+  app: 'alquiler-servicios', v: 2,
   unidades: [
     {id: 'dep3', nombre: 'Departamento', piso: 3}, {id: 'mini3', nombre: 'Minidepartamento', piso: 3},
     {id: 'dep2', nombre: 'Departamento', piso: 2}, {id: 'mini2', nombre: 'Minidepartamento', piso: 2},
     {id: 'casa', nombre: 'Casa', piso: 0}],
   contratos: [], recibos: [], pagos: [], cfg: {datosPago: '', respaldo: '', sig: 1},
 });
+/* Datos de versiones anteriores a la 1.4: el día de pago pasa a ser el del ingreso y la casa solo paga alquiler. */
+function migrar(x) {
+  if (x.v >= 2) return x;
+  for (const c of x.contratos) {
+    if (!c.inicio) c.inicio = c.desde + '-' + z2(Math.min(c.dia, 28));
+    if (c.inicio.slice(0, 7) > c.desde) c.inicio = c.desde + c.inicio.slice(7);
+    c.dia = +c.inicio.slice(8);
+    if (soloAlq(c.unidad)) c.serv = {agua: false, luz: false, gas: false};
+    c.salida = c.hasta ? vence(c, masMes(c.hasta, 1)) : '';
+  }
+  if (x.ejemplo) x.ejemploViejo = true;
+  x.v = 2; return x;
+}
 let D = NUEVO(), db = null;
 const S = {v: 'inicio', ym: mesHoy(), anio: mesHoy().slice(0, 4), con: '', uni: ''};
 const abrirDB = () => new Promise((ok, mal) => {
@@ -47,7 +60,7 @@ const abrirDB = () => new Promise((ok, mal) => {
   q.onupgradeneeded = () => q.result.createObjectStore('kv');
   q.onsuccess = () => { db = q.result; ok(); }; q.onerror = () => mal(q.error);
 });
-const cargar = () => new Promise((ok, mal) => { const q = db.transaction('kv').objectStore('kv').get('datos'); q.onsuccess = () => { if (q.result) D = q.result; ok(); }; q.onerror = () => mal(q.error); });
+const cargar = () => new Promise((ok, mal) => { const q = db.transaction('kv').objectStore('kv').get('datos'); q.onsuccess = () => { if (q.result) D = migrar(q.result); ok(); }; q.onerror = () => mal(q.error); });
 const escribir = () => new Promise((ok, mal) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(D, 'datos'); t.oncomplete = ok; t.onerror = t.onabort = () => mal(t.error); });
 /* Si no se pudo guardar, se vuelve a lo último guardado para no mostrar algo que se perdería. */
 async function guardar(msg) {
@@ -56,13 +69,18 @@ async function guardar(msg) {
 }
 
 /* ================= Cálculos ================= */
-const CONC = {alq: 'Alquiler', agua: 'Agua', luz: 'Luz', gas: 'Gas natural'}, SERV = ['agua', 'luz', 'gas'], ORD = Object.keys(CONC);
+const CONC = {alq: 'Alquiler', gar: 'Garantía', agua: 'Agua', luz: 'Luz', gas: 'Gas natural'}, SERV = ['agua', 'luz', 'gas'], ORD = Object.keys(CONC);
 const METODOS = ['Efectivo', 'Yape', 'Plin', 'Transferencia', 'Depósito', 'Otro'];
 const uni = id => D.unidades.find(u => u.id === id);
 const con = id => D.contratos.find(c => c.id === id);
 const nUni = u => u.nombre + (u.piso ? ` (${u.piso}.º piso)` : '');
 const contratosDe = u => D.contratos.filter(c => c.unidad === u).sort((a, b) => b.desde.localeCompare(a.desde) || b.creado - a.creado);
 const enMes = (u, ym) => contratosDe(u).find(c => c.desde <= ym && (!c.hasta || c.hasta >= ym));
+const soloAlq = u => u === 'casa';   // en la casa solo se cobra el alquiler
+/* Mes de pago = mes en que cae la fecha de pago (el día del ingreso). Se paga el alquiler por adelantado
+   y los servicios del mes que terminó; por eso los servicios empiezan un mes después del ingreso y acaban uno después del último alquiler. */
+const alIngreso = c => c.inicio.slice(0, 7) === c.desde;
+const servEn = (u, ym) => soloAlq(u) ? undefined : contratosDe(u).find(c => (alIngreso(c) ? masMes(c.desde, 1) : c.desde) <= ym && (!c.hasta || ym <= masMes(c.hasta, 1)));
 const actual = u => enMes(u, mesHoy()) || contratosDe(u).filter(c => c.desde > mesHoy()).pop();
 function renta(c, ym) {
   if (c.ajustes && ym in c.ajustes) return c.ajustes[ym];
@@ -70,13 +88,24 @@ function renta(c, ym) {
   return t.monto;
 }
 function vence(c, ym) {
-  const [y, m] = ym.split('-').map(Number), f = ym + '-' + z2(Math.min(c.dia, new Date(y, m, 0).getDate()));
-  return c.inicio && c.inicio.slice(0, 7) === ym && c.inicio > f ? c.inicio : f;
+  const [y, m] = ym.split('-').map(Number), dia = +c.inicio.slice(8);
+  return ym + '-' + z2(Math.min(dia, new Date(y, m, 0).getDate()));
 }
+/* Último mes de alquiler según la fecha de salida: el último periodo que empezó antes de irse. */
+function ultimoMes(c, salida) { const m = salida.slice(0, 7), h = vence(c, m) < salida ? m : masMes(m, -1); return h < c.desde ? c.desde : h; }
+/* Periodo mensual que empieza en la fecha de pago de ese mes, p. ej. del 11/02 al 10/03. */
+function periodo(c, ym) { const [y, m, d] = vence(c, masMes(ym, 1)).split('-').map(Number), f = new Date(y, m - 1, d - 1); return `del ${fNum(vence(c, ym)).slice(0, 5)} al ${z2(f.getDate())}/${z2(f.getMonth() + 1)}`; }
+function txtPeriodo(c, ym, cs) {
+  const t = []; if (cs.some(x => x.conc === 'alq')) t.push(`Alquiler ${periodo(c, ym)} (adelantado)`); if (cs.some(x => SERV.includes(x.conc))) t.push(`Servicios ${periodo(c, masMes(ym, -1))}`);
+  return t.join('. ') + (t.length ? '.' : '');
+}
+const garCargo = c => c.garCobra && alIngreso(c) ? c.garantia || 0 : 0;
+const garEnPoder = c => c.garDevuelta ? 0 : c.garCobra && alIngreso(c) ? pagadoEn(c.id, c.desde, 'gar') : c.garantia || 0;
 /* Todo lo que debe pagar un inquilino hasta el mes indicado, con lo ya pagado y el saldo. */
 function cargos(c, lim = mesHoy()) {
   const m = new Map(), pon = (ym, conc, monto) => { const k = ym + '|' + conc, x = m.get(k) || {ym, conc, monto: 0, pagado: 0}; x.monto = r2(x.monto + monto); m.set(k, x); };
   for (let ym = c.desde; ym <= lim && (!c.hasta || ym <= c.hasta); ym = masMes(ym, 1)) pon(ym, 'alq', renta(c, ym));
+  if (garCargo(c) && c.desde <= lim) pon(c.desde, 'gar', garCargo(c));
   for (const r of D.recibos) if (r.ym <= lim) for (const p of r.partes) if (p.contrato === c.id) pon(r.ym, r.serv, p.monto);
   for (const p of D.pagos) if (p.contrato === c.id) for (const d of p.detalle) {
     const k = d.ym + '|' + d.conc; if (d.ym > lim) continue;
@@ -100,7 +129,7 @@ function repartir(total, pesos) {
 }
 
 /* ================= Vistas ================= */
-const ICO = {alq: '<path d="M4 21V9l8-6 8 6v12zM10 21v-6h4v6"/>', agua: '<path d="M12 3s7 7 7 11.500a7 7 0 0 1-14 0C5 10 12 3 12 3z"/>', luz: '<path d="M13 2L5 14h6l-1 8 9-13h-6z"/>', gas: '<path d="M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-4 2.500-7C11 8 12 5 12 2z"/>'};
+const ICO = {gar: '<path d="M12 3l8 3v6c0 5-3.500 8-8 9-4.500-1-8-4-8-9V6zM9 12l2 2 4-4"/>', alq: '<path d="M4 21V9l8-6 8 6v12zM10 21v-6h4v6"/>', agua: '<path d="M12 3s7 7 7 11.500a7 7 0 0 1-14 0C5 10 12 3 12 3z"/>', luz: '<path d="M13 2L5 14h6l-1 8 9-13h-6z"/>', gas: '<path d="M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-4 2.500-7C11 8 12 5 12 2z"/>'};
 const ic = k => `<svg class="ic ${k}" viewBox="0 0 24 24" aria-hidden="true">${ICO[k]}</svg>`;
 const barraMes = () => `<div class="mes"><button data-act="mes" data-n="-1" aria-label="Mes anterior">‹</button><b>${May(nMes(S.ym))}</b><button data-act="mes" data-n="1" aria-label="Mes siguiente">›</button></div>`;
 
@@ -119,13 +148,13 @@ function vInicio() {
   const mostrados = new Set(D.unidades.map(u => enMes(u.id, S.ym)?.id));
   const ex = D.contratos.filter(c => c.hasta && !mostrados.has(c.id) && c.hasta <= mesHoy() && deuda(c) > 0);
   const viejo = !D.ejemplo && D.pagos.length && (!D.cfg.respaldo || (new Date(hoy()) - new Date(D.cfg.respaldo)) / 864e5 > 30);
-  return `<h1>Alquiler y servicios</h1>${D.ejemplo ? '<p class="banner">Estás viendo datos de ejemplo. <button class="link" data-act="borrar-ejemplo">Borrarlos y empezar con los míos</button></p>' : ''}${barraMes()}
+  return `<h1>Alquiler y servicios</h1>${D.ejemplo ? `<p class="banner">${D.ejemploViejo ? 'Estos datos de ejemplo son de una versión anterior y no siguen las nuevas fechas de pago. Carga el archivo de ejemplo nuevo en Ajustes, o bórralos.' : 'Estás viendo datos de ejemplo.'} <button class="link" data-act="borrar-ejemplo">Borrarlos y empezar con los míos</button></p>` : ''}${barraMes()}
     <div class="tiles"><div class="tile"><span>Cobrado de este mes</span><b>${S_(suma(delMes.map(x => Math.min(x.pagado, x.monto))))}</b></div>
     <div class="tile"><span>Falta cobrar</span><b>${S_(suma(delMes.map(x => x.saldo)))}</b></div></div>
     ${S.nueva ? '<p class="banner">Hay una versión nueva de la app. <button class="link" data-act="aplicar">Actualizar</button></p>' : ''}
     ${D.contratos.length ? '' : '<p class="banner">Toca un inmueble para registrar a su inquilino y el monto del alquiler.</p>'}
     <div class="edif">${pisos.map(p => { const us = D.unidades.filter(u => u.piso === p); return `<div class="piso ${us.length < 2 ? 'solo' : ''}">${us.map(celda).join('')}</div>`; }).join('')}</div>
-    ${ex.length ? `<h2 class="sec">Otros inquilinos con deuda</h2><div class="card">${ex.map(c => `<button class="fila" data-act="contrato" data-id="${esc(c.id)}"><div>${esc(c.nombre)}<small>${esc(nUni(uni(c.unidad)))}, hasta ${nMes(c.hasta)}</small></div><b>${S_(deuda(c))}</b></button>`).join('')}</div>` : ''}
+    ${ex.length ? `<h2 class="sec">Otros inquilinos con deuda</h2><div class="card">${ex.map(c => `<button class="fila" data-act="contrato" data-id="${esc(c.id)}"><div>${esc(c.nombre)}<small>${esc(nUni(uni(c.unidad)))}, salió el ${fNum(c.salida)}</small></div><b>${S_(deuda(c))}</b></button>`).join('')}</div>` : ''}
     ${viejo ? `<p class="banner">${D.cfg.respaldo ? 'Hace más de un mes que no guardas una copia de seguridad.' : 'Todavía no tienes una copia de seguridad de tus datos.'} <button class="link" data-act="respaldo">Guardar copia</button></p>` : ''}`;
 }
 
@@ -140,7 +169,7 @@ function cuenta(c) {
 function txtCobro(c) {
   const q = cuenta(c), de = p => p.detalle.map(d => `${CONC[d.conc]} de ${nMes(d.ym)}`).join(', ');
   return `Hola, ${c.nombre}. Te envío tu estado de cuenta de ${nUni(uni(c.unidad))} al ${fNum(hoy())}.\n\n*Último pago*\n${q.pago ? `${fNum(q.pago.fecha)}: ${S_(suma(q.pago.detalle.map(d => d.monto)))} (${de(q.pago)})` : 'Aún no hay pagos registrados.'}`
-    + (q.mes.length ? `\n\n*${May(nMes(q.ym))}*\n${q.mes.map(x => `• ${CONC[x.conc]}: ${!x.saldo ? 'pagado' : `${S_(x.saldo)}${x.pagado ? ` (falta de ${S_(x.monto)})` : ''}`}`).join('\n')}` : '')
+    + (q.mes.length ? `\n\n*${May(nMes(q.ym))}*\nFecha de pago: ${fNum(q.mes[0].vence)}\n${q.mes.map(x => `• ${CONC[x.conc]}: ${!x.saldo ? 'pagado' : `${S_(x.saldo)}${x.pagado ? ` (falta de ${S_(x.monto)})` : ''}`}`).join('\n')}` : '')
     + (q.meses.length ? `\n\n*Deudas de meses anteriores*\n${q.meses.map(m => `• ${m.n}: ${S_(m.v)} (${m.que})`).join('\n')}` : '')
     + `\n\n*TOTAL POR PAGAR: ${S_(q.total)}*${D.cfg.datosPago ? '\n\n' + D.cfg.datosPago : ''}`;
 }
@@ -172,7 +201,7 @@ function imgCuenta(c) {
     // 2. Cobros del mes, con barra de avance
     if (q.mes.length) {
       const v = q.mes[0].vence, C = [560, 770, X], tm = suma(q.mes.map(x => x.monto)), pg = r2(tm - q.delMes);
-      titulo(May(nMes(q.ym)), q.delMes ? `${v < hoy() ? 'Venció' : 'Vence'} el ${fNum(v)}` : '');
+      titulo(May(nMes(q.ym)), 'Fecha de pago: ' + fNum(v)); f(28); partir(txtPeriodo(c, q.ym, q.mes), W - 2 * M).forEach(l => { t(l, M, y - 8, 28, SUB); y += 38; }); y += 14;
       ['Monto', 'Pagado', 'Falta'].forEach((h, i) => t(h, C[i], y, 30, SUB, false, 'right')); t('Concepto', M, y, 30, SUB); y += 20; raya(y); y += 46;
       const fila = (a, l, neg) => { t(a, M, y, 34, TX, neg); l.forEach((b, i) => t(num(b), C[i], y, 34, TX, neg || i === 2 && b > 0, 'right')); y += 22; };
       q.mes.forEach(x => { fila(CONC[x.conc], [x.monto, Math.min(x.pagado, x.monto), x.saldo]); raya(y); y += 44; }); fila('Total (S/)', [tm, pg, q.delMes], true); y += 22;
@@ -209,7 +238,7 @@ async function enviarImg() {
   try { await navigator.share({files: [F.arch], text: F.corto}); } catch (e) { if (e.name !== 'AbortError') toast('No se pudo compartir. Usa Guardar imagen.'); }
 }
 /* Lista de lo que falta pagar hasta hoy, para los mensajes. */
-const txtFalta = ps => ps.map(x => `• ${CONC[x.conc]} de ${nMes(x.ym)}: ${S_(x.saldo)}${x.pagado ? ` (falta de ${S_(x.monto)})` : ''}, ${x.vence < hoy() ? 'venció' : 'vence'} el ${fNum(x.vence)}`).join('\n');
+const txtFalta = ps => ps.map(x => `• ${CONC[x.conc]} de ${nMes(x.ym)}: ${S_(x.saldo)}${x.pagado ? ` (falta de ${S_(x.monto)})` : ''}, fecha de pago ${fNum(x.vence)}`).join('\n');
 /* Confirma un pago: qué cubrió cada monto (según los pagos hechos hasta ese momento) y qué falta a hoy. */
 function txtPago(p) {
   const c = con(p.contrato), falta = pendientes(c), todos = cargos(c, p.detalle.map(d => d.ym).sort().pop());
@@ -225,7 +254,7 @@ function txtPago(p) {
 function txtMes(c, ym) {
   const cs = cargos(c, ym).filter(x => x.ym === ym), otros = pendientes(c).filter(x => x.ym !== ym), t = k => suma(cs.map(x => x[k])), total = r2(t('saldo') + suma(otros.map(x => x.saldo)));
   const fechas = x => [...new Set(D.pagos.filter(p => p.contrato === c.id && p.detalle.some(d => d.ym === ym && d.conc === x.conc)).map(p => p.fecha))].sort().map(f => fNum(f).slice(0, 5)).join(' y ');
-  return `*REPORTE DE ${nMes(ym).toUpperCase()}*\n${c.nombre}\n${nUni(uni(c.unidad))}\n\n${cs.map(x => `${!x.saldo ? '✅' : x.pagado ? '🟡' : '🔴'} ${CONC[x.conc]}: ${S_(x.monto)}\n     ${!x.saldo ? `Pagado${x.pagado ? ' (' + fechas(x) + ')' : ''}` : x.pagado ? `Pagaste ${S_(x.pagado)} (${fechas(x)}), falta ${S_(x.saldo)}` : 'Falta pagar'}`).join('\n')}\n\nTotal del mes: ${S_(t('monto'))}\nPagado: ${S_(r2(t('monto') - t('saldo')))}\n*Falta del mes: ${S_(t('saldo'))}*`
+  return `*REPORTE DE ${nMes(ym).toUpperCase()}*\n${c.nombre}\n${nUni(uni(c.unidad))}\nFecha de pago: ${fNum(vence(c, ym))}\n${txtPeriodo(c, ym, cs)}\n\n${cs.map(x => `${!x.saldo ? '✅' : x.pagado ? '🟡' : '🔴'} ${CONC[x.conc]}: ${S_(x.monto)}\n     ${!x.saldo ? `Pagado${x.pagado ? ' (' + fechas(x) + ')' : ''}` : x.pagado ? `Pagaste ${S_(x.pagado)} (${fechas(x)}), falta ${S_(x.saldo)}` : 'Falta pagar'}`).join('\n')}\n\nTotal del mes: ${S_(t('monto'))}\nPagado: ${S_(r2(t('monto') - t('saldo')))}\n*Falta del mes: ${S_(t('saldo'))}*`
     + (otros.length ? `\n\n*Pendiente de otros meses*\n${txtFalta(otros)}` : '') + (total ? `\n\n*TOTAL POR PAGAR: ${S_(total)}*${D.cfg.datosPago ? '\n\n' + D.cfg.datosPago : ''}` : '\n\n*Estás al día.* ¡Gracias!');
 }
 
@@ -236,42 +265,55 @@ function vUnidad() {
   else {
     const cs = cargos(c, D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle.map(d => d.ym)).concat(mesHoy()).sort().pop()), d = deuda(c), ps = D.pagos.filter(p => p.contrato === c.id).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.n - a.n);
     const meses = [...new Set(cs.map(x => x.ym))].reverse(), abiertos = meses.slice(0, 3);
-    const bloque = ym => `<div class="card"><h3>${May(nMes(ym))}<button class="link" data-act="reporte" data-ym="${esc(ym)}">Enviar reporte</button></h3>${cs.filter(x => x.ym === ym).map(x => `<button class="fila" data-act="cargo" data-ym="${esc(ym)}" data-c="${esc(x.conc)}">${ic(x.conc)}<div>${CONC[x.conc]}<small>${x.demas ? `Pagó ${S_(x.demas)} de más` : x.pagado && x.saldo ? `Pagó ${S_(x.pagado)}, falta ${S_(x.saldo)}` : x.saldo ? (x.vence < hoy() ? 'Venció el ' : 'Vence el ') + fNum(x.vence) : ''}</small></div><div class="der"><b>${S_(x.monto)}</b><br><span class="est ${estCargo(x)}">${ESTN[estCargo(x)]}</span></div></button>`).join('')}</div>`;
+    const fPago = x => ps.filter(p => p.detalle.some(d => d.ym === x.ym && d.conc === x.conc)).map(p => p.fecha).sort().pop();
+    const fila = x => `<button class="fila" data-act="cargo" data-ym="${esc(x.ym)}" data-c="${esc(x.conc)}">${ic(x.conc)}<div>${CONC[x.conc]}<small>Fecha de pago: ${fNum(x.vence)}</small>${x.demas ? `<small>Pagó ${S_(x.demas)} de más</small>` : x.pagado && x.saldo ? `<small>Pagó ${S_(x.pagado)}, falta ${S_(x.saldo)}</small>` : x.pagado ? `<small>Pagado el ${fNum(fPago(x))}</small>` : ''}</div><div class="der"><b>${S_(x.monto)}</b><br><span class="est ${estCargo(x)}">${ESTN[estCargo(x)]}</span></div></button>`;
+    const bloque = ym => { const xs = cs.filter(x => x.ym === ym); return `<div class="card"><h3>${May(nMes(ym))}<button class="link" data-act="reporte" data-ym="${esc(ym)}">Enviar reporte</button></h3><p class="ayuda">${txtPeriodo(c, ym, xs)}</p>${xs.map(fila).join('')}</div>`; };
     h += `<div class="card"><h3>${esc(c.nombre)}<button class="link" data-act="editar-con" data-id="${esc(c.id)}">Editar</button></h3>
-      <span class="ayuda">Debe hasta hoy</span><div class="deuda">${S_(d)}</div>
-      ${c.hasta ? `<p class="ayuda">Contrato hasta ${nMes(c.hasta)}.</p>` : ''}${c.desde > mesHoy() ? `<p class="ayuda">Se cobra desde ${nMes(c.desde)}.</p>` : ''}
+      <span class="ayuda">Por pagar hasta ${nMes(mesHoy())}</span><div class="deuda">${S_(d)}</div>
+      ${c.hasta ? `<p class="ayuda">Fecha de salida: ${fNum(c.salida)}.</p>` : ''}${c.desde > mesHoy() ? `<p class="ayuda">Se cobra desde ${nMes(c.desde)}.</p>` : ''}
       <button class="btn pri" data-act="pagar">Registrar pago</button>
       ${d ? `<button class="btn" data-act="cobrar">Enviar detalle de la deuda</button>` : ''}
       <details><summary>Datos del contrato</summary>
-      ${[['Alquiler actual', S_(renta(c, mesHoy()))], ['Día de pago', c.dia + ' de cada mes'], ['Teléfono', c.tel], ['DNI', c.dni], ['Ingreso', fNum(c.inicio)], ['Garantía', c.garantia ? S_(c.garantia) : ''], ['Servicios que paga', SERV.filter(s => c.serv[s]).map(s => CONC[s]).join(', ') || 'Ninguno'], ['Nota', c.nota]].filter(x => x[1]).map(([a, b]) => `<div class="dato"><span>${a}</span><b>${esc(b)}</b></div>`).join('')}</details></div>
+      ${[['Alquiler actual', S_(renta(c, mesHoy()))], ['Fecha de pago', `El ${+c.inicio.slice(8)} de cada mes`], ['Teléfono', c.tel], ['DNI', c.dni], ['Ingreso', fNum(c.inicio)], ['Garantía', c.garantia ? S_(c.garantia) + (c.garDevuelta ? ' (devuelta)' : '') : ''], ['Servicios que paga', soloAlq(c.unidad) ? 'Solo alquiler' : SERV.filter(s => c.serv[s]).map(s => CONC[s]).join(', ') || 'Ninguno'], ['Nota', c.nota]].filter(x => x[1]).map(([a, b]) => `<div class="dato"><span>${a}</span><b>${esc(b)}</b></div>`).join('')}</details></div>
       <h2 class="sec">Meses</h2>${abiertos.map(bloque).join('') || '<p class="vacio">Todavía no hay cobros.</p>'}
       ${meses.length > 3 ? `<details><summary>Ver meses anteriores (${meses.length - 3})</summary>${meses.slice(3).map(bloque).join('')}</details>` : ''}
       <h2 class="sec">Pagos recibidos</h2>${ps.length ? `<div class="card">${ps.map(p => `<button class="fila" data-act="pago" data-id="${esc(p.id)}"><div>${fNum(p.fecha)}<small>${esc(p.metodo)}, N.º ${String(p.n).padStart(4, '0')}</small></div><b>${S_(suma(p.detalle.map(x => x.monto)))}</b></button>`).join('')}</div>` : '<p class="vacio">Aún no hay pagos registrados.</p>'}`;
     if (c.hasta) h += `<button class="btn" data-act="editar-con">Registrar nuevo inquilino</button>`;
   }
-  if (otros.length) h += `<h2 class="sec">Otros inquilinos de este inmueble</h2><div class="card">${otros.map(x => `<button class="fila" data-act="contrato" data-id="${esc(x.id)}"><div>${esc(x.nombre)}<small>${May(nMes(x.desde))}${x.hasta ? ' a ' + nMes(x.hasta) : ' en adelante'}</small></div><b>${deuda(x) ? S_(deuda(x)) : ''}</b></button>`).join('')}</div>`;
+  if (otros.length) h += `<h2 class="sec">Otros inquilinos de este inmueble</h2><div class="card">${otros.map(x => `<button class="fila" data-act="contrato" data-id="${esc(x.id)}"><div>${esc(x.nombre)}<small>${fNum(x.inicio)}${x.hasta ? ' al ' + fNum(x.salida) : ' en adelante'}</small></div><b>${deuda(x) ? S_(deuda(x)) : ''}</b></button>`).join('')}</div>`;
   return h;
 }
 
 function vServicios() {
-  return `<h1>Recibos de servicios</h1>${barraMes()}<button class="btn pri" data-act="recibo">Registrar recibo</button>
+  return `<h1>Recibos de servicios</h1>${barraMes()}<button class="btn pri" data-act="recibo">Registrar recibo</button><p class="ayuda">Se cobran en la fecha de pago de ${nMes(S.ym)} y corresponden al consumo del mes que terminó. La casa no entra: solo paga alquiler.</p>
   ${SERV.map(s => {
     const rs = D.recibos.filter(r => r.serv === s && r.ym === S.ym);
-    const con_ = new Set(rs.flatMap(r => r.partes.map(p => p.unidad))), faltan = D.unidades.filter(u => enMes(u.id, S.ym)?.serv[s] && !con_.has(u.id));
+    const con_ = new Set(rs.flatMap(r => r.partes.map(p => p.unidad))), faltan = D.unidades.filter(u => servEn(u.id, S.ym)?.serv[s] && !con_.has(u.id));
     return `<h2 class="sec">${CONC[s]}</h2>${rs.map(r => `<button class="card" style="display:block;width:100%;text-align:left" data-act="recibo" data-id="${esc(r.id)}"><h3><span style="display:flex;gap:8px">${ic(s)}${S_(r.total)}</span><span class="est ${r.pagado ? 'pagado' : r.vence && r.vence < hoy() ? 'vencido' : 'pendiente'}">${r.pagado ? 'Pagado a la empresa' : r.vence ? 'Vence ' + fNum(r.vence) : 'Por pagar'}</span></h3>
       ${r.partes.map(p => `<div class="dato"><span>${esc(nUni(uni(p.unidad)))}</span><b>${S_(p.monto)}${p.contrato ? '' : ' (a tu cargo)'}</b></div>`).join('')}</button>`).join('')}
       ${faltan.length ? `<p class="ayuda">Sin recibo este mes: ${faltan.map(u => esc(nUni(u))).join(', ')}.</p>` : rs.length ? '' : '<p class="ayuda">No hay recibos este mes.</p>'}`;
   }).join('')}`;
 }
 
+/* Comprueba que lo cobrado, lo pagado y lo que falta coincidan, y que cada recibo esté repartido por completo. */
+function cuadre() {
+  const fs = D.contratos.map(c => { const xs = cargos(c, D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle.map(d => d.ym)).concat(mesHoy()).sort().pop()), t = k => suma(xs.map(x => x[k])); return {n: c.nombre, m: t('monto'), p: t('pagado'), f: t('saldo'), d: t('demas')}; });
+  if (!fs.length) return '';
+  const T = k => suma(fs.map(f => f[k])), rec = suma(D.recibos.map(r => r.total)), inq = suma(D.recibos.flatMap(r => r.partes).filter(p => p.contrato).map(p => p.monto)), tuyo = suma(D.recibos.flatMap(r => r.partes).filter(p => !p.contrato).map(p => p.monto));
+  const fila = (f, c = '') => `<tr class="${c}"><td>${esc(f.n)}</td><td>${num(f.m)}</td><td>${num(f.p)}</td><td>${num(f.f)}</td></tr>`, ok = r2(T('m') + T('d')) === r2(T('p') + T('f')) && rec === r2(inq + tuyo), gar = suma(D.contratos.map(garEnPoder));
+  return `<h2 class="sec">Cuadre de cuentas</h2><div class="card"><h3>Desde el primer registro<span class="est ${ok ? 'pagado' : 'vencido'}">${ok ? 'Cuadra' : 'No cuadra'}</span></h3><table class="t cuadre"><tr><th>Inquilino</th><th>Le toca pagar</th><th>Pagó</th><th>Falta</th></tr>${fs.map(f => fila(f)).join('')}${fila({n: 'Total', m: T('m'), p: T('p'), f: T('f')}, 'tot')}</table>
+    ${T('d') ? `<p class="ayuda">Hay ${S_(T('d'))} pagados de más.</p>` : ''}<p class="ayuda">Incluye alquiler, garantía y servicios.</p></div>
+    <div class="card"><div class="dato"><span>Recibos de agua, luz y gas</span><b>${S_(rec)}</b></div><div class="dato"><span>A cargo de inquilinos</span><b>${S_(inq)}</b></div><div class="dato"><span>A tu cargo</span><b>${S_(tuyo)}</b></div><div class="dato"><span>Garantías en tu poder</span><b>${S_(gar)}</b></div></div>`;
+}
 function vResumen() {
   const y = S.anio, det = D.pagos.filter(p => p.fecha.startsWith(y)).flatMap(p => p.detalle.map(d => ({...d, m: p.fecha.slice(0, 7), c: p.contrato})));
-  const filas = MESES.map((n, i) => { const m = y + '-' + z2(i + 1), dm = det.filter(d => d.m === m); return {n, a: suma(dm.filter(d => d.conc === 'alq').map(d => d.monto)), s: suma(dm.filter(d => d.conc !== 'alq').map(d => d.monto)), g: suma(D.recibos.filter(r => r.pagado && r.pagado.startsWith(m)).map(r => r.total))}; });
+  const filas = MESES.map((n, i) => { const m = y + '-' + z2(i + 1), dm = det.filter(d => d.m === m); return {n, a: suma(dm.filter(d => d.conc === 'alq').map(d => d.monto)), s: suma(dm.filter(d => SERV.includes(d.conc)).map(d => d.monto)), g: suma(D.recibos.filter(r => r.pagado && r.pagado.startsWith(m)).map(r => r.total))}; });
   const T = k => suma(filas.map(f => f[k])), tr = (n, f, c = '') => `<tr class="${c}"><td>${n}</td><td>${num(f.a, 0)}</td><td>${num(f.s, 0)}</td><td>${num(f.g, 0)}</td><td>${num(r2(f.a + f.s - f.g), 0)}</td></tr>`, tot = {a: T('a'), s: T('s'), g: T('g')};
   return `<h1>Resumen</h1><div class="mes"><button data-act="anio" data-n="-1" aria-label="Año anterior">‹</button><b>${y}</b><button data-act="anio" data-n="1" aria-label="Año siguiente">›</button></div>
-    <div class="tiles"><div class="tile"><span>Alquiler cobrado</span><b>${S_(tot.a)}</b></div><div class="tile"><span>Te deben hoy</span><b>${S_(suma(D.contratos.map(deuda)))}</b></div></div>
+    <div class="tiles"><div class="tile"><span>Alquiler cobrado</span><b>${S_(tot.a)}</b></div><div class="tile"><span>Falta cobrar en total</span><b>${S_(suma(D.contratos.map(deuda)))}</b></div></div>
     <div class="card"><table class="t"><tr><th>Mes</th><th>Alquiler</th><th>Servicios cobrados</th><th>Recibos pagados</th><th>Te queda</th></tr>${filas.map(f => tr(May(f.n).slice(0, 3), f)).join('')}${tr('Total', tot, 'tot')}</table>
-    <p class="ayuda">En soles sin céntimos, según la fecha en que se pagó.</p></div>
+    <p class="ayuda">En soles sin céntimos, según la fecha en que se pagó. No incluye garantías, porque se devuelven.</p></div>
+    ${cuadre()}
     <h2 class="sec">Por inmueble en ${y}</h2><div class="card">${D.unidades.map(u => { const ids = contratosDe(u.id).map(c => c.id); return `<div class="dato"><span>${esc(nUni(u))}</span><b>${S_(suma(det.filter(d => ids.includes(d.c) && d.conc === 'alq').map(d => d.monto)))}</b></div>`; }).join('')}<p class="ayuda">Solo alquiler cobrado.</p></div>
     <button class="btn" data-act="csv">Exportar pagos a Excel (CSV)</button>`;
 }
@@ -308,33 +350,41 @@ const DIN = 'inputmode="decimal" autocomplete="off"', pie = '<p id="err" class="
 /* ----- Inquilino ----- */
 let F = {};
 function hContrato(id) {
-  const c = id ? con(id) : null, x = c || {dia: 5, desde: mesHoy(), serv: {agua: true, luz: true, gas: false}}; F = {id};
+  const c = id ? con(id) : null, casa = soloAlq(S.uni), x = c || {inicio: hoy(), desde: mesHoy(), serv: {agua: true, luz: true, gas: false}}; F = {id};
   hoja(c ? 'Editar inquilino' : 'Nuevo inquilino', `${campo('c-nom', 'Nombre del inquilino', x.nombre, 'maxlength="80"')}
     <div class="dos">${campo('c-tel', 'Teléfono', x.tel, 'inputmode="tel" maxlength="20"')}${campo('c-dni', 'DNI (opcional)', x.dni, 'maxlength="15"')}</div>
-    <div class="dos">${campo('c-alq', 'Alquiler mensual (S/)', c ? renta(c, mesHoy()) : '', DIN)}${campo('c-dia', 'Día de pago', x.dia, 'type="number" min="1" max="31"')}</div>
-    ${c ? campo('c-rige', 'Si cambias el monto, rige desde', mesHoy() < c.desde ? c.desde : mesHoy(), 'type="month"', 'Los meses anteriores conservan su monto.') : ''}
-    ${campo('c-desde', 'Primer mes que se cobra', x.desde, 'type="month"', 'Si ya vive ahí hace tiempo y está al día, deja el mes actual.')}
-    <span class="etq">Servicios que paga aparte</span>${SERV.map(s => `<label class="check"><input type="checkbox" id="c-${s}" ${x.serv[s] ? 'checked' : ''}>${ic(s)}${CONC[s]}${s === 'gas' ? ' (opcional)' : ''}</label>`).join('')}
-    <div class="dos">${campo('c-ini', 'Fecha de ingreso', x.inicio, 'type="date"')}${campo('c-gar', 'Garantía (S/)', x.garantia || '', DIN)}</div>
+    ${campo('c-ini', 'Fecha de ingreso', x.inicio, 'type="date" data-calc="ingreso"', '<span id="c-dia"></span>')}
+    <div class="dos">${campo('c-alq', 'Alquiler mensual (S/)', c ? renta(c, mesHoy()) : '', DIN + ' data-calc="alquiler"')}${campo('c-gar', 'Garantía (S/)', x.garantia || '', DIN + ' data-calc="garantia"')}</div>
+    ${c ? '' : '<p class="ayuda">La garantía se cobra una sola vez, junto con el primer alquiler. Se propone el mismo monto; puedes cambiarlo.</p>'}
+    ${c && !c.garCobra && alIngreso(c) ? '<label class="check"><input type="checkbox" id="c-gcob">Agregar la garantía a los cobros del ingreso</label>' : ''}
+    ${c ? campo('c-rige', 'Si cambias el alquiler, rige desde', mesHoy() < c.desde ? c.desde : mesHoy(), 'type="month"', 'Los meses anteriores conservan su monto.') : ''}
+    ${campo('c-desde', 'Llevar la cuenta desde', x.desde, 'type="month"', 'Si es nuevo, el mes de su ingreso. Si ya vivía ahí y está al día, el mes actual: no se le cobrarán los meses anteriores ni la garantía.')}
+    ${casa ? '<p class="ayuda">En la casa solo se cobra el alquiler.</p>' : `<span class="etq">Servicios que paga</span>${SERV.map(s => `<label class="check"><input type="checkbox" id="c-${s}" ${x.serv[s] ? 'checked' : ''}>${ic(s)}${CONC[s]}${s === 'gas' ? ' (opcional)' : ''}</label>`).join('')}`}
     ${campo('c-nota', 'Nota (opcional)', x.nota, 'maxlength="200"')}
-    ${c ? campo('c-hasta', 'Último mes que se cobra', c.hasta, 'type="month"', 'Llénalo solo cuando el inquilino se retire. Su historial se conserva.') : ''}
+    ${c ? campo('c-salida', 'Fecha de salida', c.salida, 'type="date"', 'Llénala solo cuando se retire. Ya no se le cobrará alquiler, solo los servicios de su último mes.') + `<label class="check"><input type="checkbox" id="c-gdev" ${c.garDevuelta ? 'checked' : ''}>Garantía devuelta o descontada</label>` : ''}
     ${pie}<button class="btn pri" data-act="guardar-con">Guardar</button>${c ? '<button class="btn peligro" data-act="borrar-con">Eliminar inquilino</button>' : ''}`);
+  txtDia();
 }
+const FECHA = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+function txtDia() { const f = val('c-ini'); $('#c-dia').textContent = FECHA.test(f) ? `Pagará el ${+f.slice(8)} de cada mes.` : ''; }
 const YM = /^\d{4}-(0[1-9]|1[0-2])$/;
 function guardarContrato() {
-  const c = F.id ? con(F.id) : null, nombre = val('c-nom'), alq = leer(val('c-alq')), dia = Number(val('c-dia')), desde = val('c-desde'), hasta = c ? val('c-hasta') : '', gar = val('c-gar') ? leer(val('c-gar')) : 0, rige = c ? val('c-rige') : desde;
+  const c = F.id ? con(F.id) : null, nombre = val('c-nom'), alq = leer(val('c-alq')), inicio = val('c-ini'), desde = val('c-desde'), salida = c ? val('c-salida') : '', gar = val('c-gar') ? leer(val('c-gar')) : 0, rige = c ? val('c-rige') : desde;
   if (!nombre) return error('Escribe el nombre del inquilino.');
   if (!(alq > 0)) return error('Escribe el monto del alquiler.');
-  if (!Number.isInteger(dia) || dia < 1 || dia > 31) return error('El día de pago debe estar entre 1 y 31.');
-  if (!YM.test(desde) || desde < '2000-01') return error('Elige el primer mes que se cobra.');
-  if (hasta && (!YM.test(hasta) || hasta < desde)) return error('El último mes no puede ser anterior al primero.');
+  if (!FECHA.test(inicio) || inicio < '1980') return error('Elige la fecha de ingreso.');
+  if (!YM.test(desde) || desde < '2000-01') return error('Elige desde qué mes llevar la cuenta.');
+  if (desde < inicio.slice(0, 7)) return error('No se puede llevar la cuenta desde antes del ingreso.');
+  if (salida && (!FECHA.test(salida) || salida <= inicio || salida.slice(0, 7) < desde)) return error('Revisa la fecha de salida: debe ser posterior al ingreso.');
+  const hasta = salida ? ultimoMes({inicio, desde}, salida) : '', garCobra = c ? !!(c.garCobra || $('#c-gcob')?.checked) : true;
   if (!(gar >= 0)) return error('Revisa el monto de la garantía.');
   const fin = x => x.hasta || '9999-12';
   const choca = contratosDe(S.uni).find(o => o !== c && desde < fin(o) && o.desde < (hasta || '9999-12') || o !== c && o.desde === desde);
-  if (choca) return error(`Se cruza con el contrato de ${choca.nombre}. Indica primero su último mes.`);
+  if (choca) return error(`Se cruza con el contrato de ${choca.nombre}. Indica primero su fecha de salida.`);
   if (c) {
     const fuera = D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle).find(d => d.conc === 'alq' && (d.ym < desde || hasta && d.ym > hasta));
     if (fuera) return error(`Ya hay un pago de alquiler de ${nMes(fuera.ym)}. Ese mes debe quedar dentro del contrato.`);
+    const gp = pagadoEn(c.id, c.desde, 'gar'); if (gp && gp > (desde === c.desde ? garCargo({garCobra, inicio, desde, garantia: gar}) : 0)) return error(`Ya pagó ${S_(gp)} de garantía. No puede quedar menor ni cambiar el mes de ingreso.`);
     if (alq !== renta(c, mesHoy()) && !YM.test(rige)) return error('Elige desde qué mes rige el nuevo monto.');
   }
   const x = c || {id: uid(), unidad: S.uni, creado: Date.now(), tarifas: [{desde, monto: alq}], ajustes: {}};
@@ -343,20 +393,21 @@ function guardarContrato() {
     x.tarifas = [...c.tarifas.filter(t => t.desde < r), {desde: r, monto: alq}];
     for (const m of Object.keys(x.ajustes)) if (m >= r) delete x.ajustes[m];
   }
-  Object.assign(x, {nombre, tel: val('c-tel'), dni: val('c-dni'), dia, desde, hasta, inicio: val('c-ini'), garantia: gar, nota: val('c-nota'), serv: Object.fromEntries(SERV.map(s => [s, $('#c-' + s).checked]))});
+  Object.assign(x, {nombre, tel: val('c-tel'), dni: val('c-dni'), dia: +inicio.slice(8), desde, hasta, salida, inicio, garantia: gar, garCobra, garDevuelta: !!$('#c-gdev')?.checked, nota: val('c-nota'), serv: Object.fromEntries(SERV.map(s => [s, !!$('#c-' + s)?.checked]))});
   if (!c) D.contratos.push(x);
   S.con = x.id; cerrar(); guardar('Inquilino guardado');
 }
 function borrarContrato() {
   const c = con(F.id);
-  if (D.pagos.some(p => p.contrato === c.id) || D.recibos.some(r => r.partes.some(p => p.contrato === c.id))) return error('Tiene pagos o recibos registrados. Si se retiró, llena el último mes que se cobra.');
+  if (D.pagos.some(p => p.contrato === c.id) || D.recibos.some(r => r.partes.some(p => p.contrato === c.id))) return error('Tiene pagos o recibos registrados. Si se retiró, llena su fecha de salida.');
   confirmar('Eliminar inquilino', `Se eliminará a ${c.nombre} y sus datos. No se puede deshacer.`, 'Eliminar', () => { D.contratos = D.contratos.filter(x => x !== c); S.con = ''; guardar('Inquilino eliminado'); });
 }
 
 /* ----- Monto de un mes ----- */
 function hCargo(ym, conc) {
+  if (conc === 'gar') return hContrato(S.con);
   if (conc !== 'alq') { const r = D.recibos.find(r => r.serv === conc && r.ym === ym && r.partes.some(p => p.contrato === S.con)); return r && hRecibo(r.id); }
-  F = {ym}; hoja('Alquiler de ' + nMes(ym), `<p class="ayuda">Cambia el monto solo de este mes, por ejemplo por un descuento o porque ingresó a mitad de mes.</p>${campo('g-monto', 'Monto (S/)', renta(con(S.con), ym), DIN)}${pie}<button class="btn pri" data-act="guardar-cargo">Guardar</button>`);
+  F = {ym}; hoja('Alquiler de ' + nMes(ym), `<p class="ayuda">Cambia el monto solo de este mes, por ejemplo por un descuento.</p>${campo('g-monto', 'Monto (S/)', renta(con(S.con), ym), DIN)}${pie}<button class="btn pri" data-act="guardar-cargo">Guardar</button>`);
 }
 function guardarCargo() {
   const m = leer(val('g-monto')), c = con(S.con); if (!(m >= 0)) return error('Escribe un monto válido.');
@@ -404,7 +455,7 @@ function hRecibo(id) {
   const r = id ? D.recibos.find(r => r.id === id) : null;
   F = {id, serv: r?.serv || 'agua'};
   hoja(r ? 'Editar recibo' : 'Registrar recibo', `<div class="dos"><label class="campo"><span>Servicio</span><select id="r-serv" data-calc="serv">${SERV.map(s => `<option value="${s}" ${s === F.serv ? 'selected' : ''}>${CONC[s]}</option>`).join('')}</select></label>
-    ${campo('r-ym', 'Mes que se cobra', r?.ym || S.ym, 'type="month" data-calc="recibo"')}</div>
+    ${campo('r-ym', 'Mes que se cobra', r?.ym || S.ym, 'type="month" data-calc="recibo"')}</div><p class="ayuda">Elige el mes en que el inquilino lo paga, no el del consumo.</p>
     <div class="dos">${campo('r-total', 'Total del recibo (S/)', r ? r.total.toFixed(2) : '', DIN + ' data-calc="recibo"')}${campo('r-vence', 'Vence (opcional)', r?.vence, 'type="date"')}</div>
     <div id="r-reparto"></div>
     <label class="check"><input type="checkbox" id="r-pag" data-calc="recibo" ${r?.pagado ? 'checked' : ''}>Ya pagué este recibo a la empresa</label>
@@ -417,8 +468,8 @@ function reparto(r) {
   const serv = val('r-serv'), ym = val('r-ym') || S.ym, base = r || D.recibos.filter(x => x.serv === serv).sort((a, b) => b.ym.localeCompare(a.ym) || b.creado - a.creado)[0];
   const modo = base?.modo || 'igual';
   $('#r-reparto').innerHTML = `<label class="campo"><span>Cómo se reparte</span><select id="r-modo" data-calc="modo">${Object.entries(MODOS).map(([k, n]) => `<option value="${k}" ${k === modo ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    <span class="etq">Inmuebles incluidos en este recibo</span>${D.unidades.map(u => {
-      const p = base?.partes.find(p => p.unidad === u.id), c = enMes(u.id, ym), on = base ? !!p : c ? c.serv[serv] : false;
+    <span class="etq">Inmuebles incluidos en este recibo</span>${D.unidades.filter(u => !soloAlq(u.id) || r?.partes.some(p => p.unidad === u.id)).map(u => {
+      const p = base?.partes.find(p => p.unidad === u.id), c = servEn(u.id, ym), on = base ? !!p : c ? c.serv[serv] : false;
       const peso = !p ? (modo === 'personas' ? 1 : '') : modo === 'manual' ? (r ? p.monto : '') : modo === 'consumo' ? (r ? p.peso : '') : p.peso;
       return `<div class="linea" data-u="${esc(u.id)}"><input type="checkbox" id="r-u-${esc(u.id)}" data-calc="recibo" ${on ? 'checked' : ''}><label for="r-u-${esc(u.id)}">${esc(nUni(u))}<small></small></label><input data-calc="recibo" data-peso ${DIN} value="${esc(peso)}"></div>`;
     }).join('')}<div class="total"><span>Repartido</span><span id="r-tot"></span></div>`;
@@ -428,7 +479,7 @@ function reparto(r) {
 function pagador(u, serv, ym) {
   const r = F.id && D.recibos.find(r => r.id === F.id), p = r && r.serv === serv && r.ym === ym && r.partes.find(p => p.unidad === u);
   if (p?.contrato) return con(p.contrato);
-  const c = enMes(u, ym); return c && c.serv[serv] ? c : null;
+  const c = servEn(u, ym); return c && c.serv[serv] ? c : null;
 }
 function calcRecibo() {
   const serv = val('r-serv'), ym = val('r-ym'), modo = val('r-modo'), total = leer(val('r-total')) || 0;
@@ -483,7 +534,7 @@ function valida(x) {
   try {
     const f = v => Number.isFinite(v), us = new Set(x.unidades.map(u => u.id)), cs = new Set(x.contratos.map(c => c.id));
     return x.app === 'alquiler-servicios' && us.size > 0 && x.unidades.every(u => typeof u.nombre === 'string' && Number.isInteger(u.piso)) && Number.isInteger(x.cfg.sig)
-      && x.contratos.every(c => us.has(c.unidad) && YM.test(c.desde) && (!c.hasta || YM.test(c.hasta)) && Number.isInteger(c.dia) && c.serv && c.ajustes && c.tarifas.length && c.tarifas.every(t => f(t.monto) && YM.test(t.desde)))
+      && x.contratos.every(c => us.has(c.unidad) && YM.test(c.desde) && (!c.hasta || YM.test(c.hasta)) && (!c.inicio || FECHA.test(c.inicio)) && (!c.salida || FECHA.test(c.salida)) && (x.v >= 2 ? !!c.inicio && !c.hasta === !c.salida : Number.isInteger(c.dia)) && c.serv && c.ajustes && c.tarifas.length && c.tarifas.every(t => f(t.monto) && YM.test(t.desde)))
       && x.recibos.every(r => SERV.includes(r.serv) && YM.test(r.ym) && f(r.total) && r.partes.every(p => us.has(p.unidad) && f(p.monto) && (!p.contrato || cs.has(p.contrato))))
       && x.pagos.every(p => cs.has(p.contrato) && Number.isInteger(p.n) && /^\d{4}-\d\d-\d\d$/.test(p.fecha) && p.detalle.every(d => CONC[d.conc] && YM.test(d.ym) && f(d.monto)));
   } catch (e) { return false; }
@@ -491,7 +542,7 @@ function valida(x) {
 async function restaurar(file) {
   let x; try { x = JSON.parse(await file.text()); } catch (e) { x = null; }
   if (!x || !valida(x)) return toast('Ese archivo no es una copia de esta app.');
-  confirmar('Cargar copia', `La copia tiene ${x.contratos.length} inquilinos, ${x.recibos.length} recibos y ${x.pagos.length} pagos. Reemplazará todo lo que hay ahora en este equipo.`, 'Reemplazar', () => { D = x; S.v = 'inicio'; S.con = ''; guardar('Copia cargada'); });
+  confirmar('Cargar copia', `La copia tiene ${x.contratos.length} inquilinos, ${x.recibos.length} recibos y ${x.pagos.length} pagos. Reemplazará todo lo que hay ahora en este equipo.`, 'Reemplazar', () => { D = migrar(x); S.v = 'inicio'; S.con = ''; guardar('Copia cargada'); });
 }
 function csv() {
   const q = v => { v = String(v ?? ''); if (/^[=+\-@]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
@@ -530,7 +581,10 @@ document.addEventListener('keydown', e => {
   if ($('#hoja').hidden) return; if (e.key === 'Escape') return cerrar();
   if (e.key === 'Tab') { const f = $$('#hoja button, #hoja a, #hoja input, #hoja select, #hoja summary').filter(x => !x.disabled && x.offsetParent), a = e.shiftKey ? f[0] : f[f.length - 1]; if (document.activeElement === a) { e.preventDefault(); (e.shiftKey ? f[f.length - 1] : f[0]).focus(); } }
 });
-document.addEventListener('input', e => { const k = e.target.dataset.calc; if (k === 'pago') calcPago(); else if (k === 'recibo') calcRecibo(); else if (k === 'serv') reparto(); else if (k === 'modo') { $$('[data-peso]').forEach(i => { i.value = val('r-modo') === 'personas' ? 1 : ''; }); calcRecibo(); } });
+document.addEventListener('input', e => { const k = e.target.dataset.calc; if (k === 'pago') calcPago(); else if (k === 'recibo') calcRecibo(); else if (k === 'serv') reparto();
+  else if (k === 'garantia') F.gar = true; else if (k === 'alquiler') { if (!F.id && !F.gar) $('#c-gar').value = $('#c-alq').value; }
+  else if (k === 'ingreso') { txtDia(); if (!F.id && FECHA.test(val('c-ini'))) { const m = val('c-ini').slice(0, 7); $('#c-desde').value = m > mesHoy() ? m : mesHoy(); } }
+  else if (k === 'modo') { $$('[data-peso]').forEach(i => { i.value = val('r-modo') === 'personas' ? 1 : ''; }); calcRecibo(); } });
 $('#f-restaurar').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) restaurar(f); });
 /* Al volver a la app se releen los datos, por si se cambiaron en otra pestaña o cambió el día. */
 document.addEventListener('visibilitychange', () => { if (!document.hidden && db && $('#hoja').hidden && S.v !== 'ajustes') cargar().then(pintar); });
