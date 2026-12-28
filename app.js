@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres, recibos de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '1.4.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '1.4.1';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -97,7 +97,7 @@ function ultimoMes(c, salida) { const m = salida.slice(0, 7), h = vence(c, m) < 
 function periodo(c, ym) { const [y, m, d] = vence(c, masMes(ym, 1)).split('-').map(Number), f = new Date(y, m - 1, d - 1); return `del ${fNum(vence(c, ym)).slice(0, 5)} al ${z2(f.getDate())}/${z2(f.getMonth() + 1)}`; }
 function txtPeriodo(c, ym, cs) {
   const t = []; if (cs.some(x => x.conc === 'alq')) t.push(`Alquiler ${periodo(c, ym)} (adelantado)`); if (cs.some(x => SERV.includes(x.conc))) t.push(`Servicios ${periodo(c, masMes(ym, -1))}`);
-  return t.join('. ') + (t.length ? '.' : '');
+  return t.join('\n');   // una línea por oración
 }
 const garCargo = c => c.garCobra && alIngreso(c) ? c.garantia || 0 : 0;
 const garEnPoder = c => c.garDevuelta ? 0 : c.garCobra && alIngreso(c) ? pagadoEn(c.id, c.desde, 'gar') : c.garantia || 0;
@@ -266,8 +266,9 @@ function vUnidad() {
     const cs = cargos(c, D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle.map(d => d.ym)).concat(mesHoy()).sort().pop()), d = deuda(c), ps = D.pagos.filter(p => p.contrato === c.id).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.n - a.n);
     const meses = [...new Set(cs.map(x => x.ym))].reverse(), abiertos = meses.slice(0, 3);
     const fPago = x => ps.filter(p => p.detalle.some(d => d.ym === x.ym && d.conc === x.conc)).map(p => p.fecha).sort().pop();
-    const fila = x => `<button class="fila" data-act="cargo" data-ym="${esc(x.ym)}" data-c="${esc(x.conc)}">${ic(x.conc)}<div>${CONC[x.conc]}<small>Fecha de pago: ${fNum(x.vence)}</small>${x.demas ? `<small>Pagó ${S_(x.demas)} de más</small>` : x.pagado && x.saldo ? `<small>Pagó ${S_(x.pagado)}, falta ${S_(x.saldo)}</small>` : x.pagado ? `<small>Pagado el ${fNum(fPago(x))}</small>` : ''}</div><div class="der"><b>${S_(x.monto)}</b><br><span class="est ${estCargo(x)}">${ESTN[estCargo(x)]}</span></div></button>`;
-    const bloque = ym => { const xs = cs.filter(x => x.ym === ym); return `<div class="card"><h3>${May(nMes(ym))}<button class="link" data-act="reporte" data-ym="${esc(ym)}">Enviar reporte</button></h3><p class="ayuda">${txtPeriodo(c, ym, xs)}</p>${xs.map(fila).join('')}</div>`; };
+    const fila = x => `<button class="fila" data-act="cargo" data-ym="${esc(x.ym)}" data-c="${esc(x.conc)}">${ic(x.conc)}<div>${CONC[x.conc]}${x.demas ? `<small>Pagó ${S_(x.demas)} de más</small>` : x.pagado && x.saldo ? `<small>Pagó ${S_(x.pagado)}, falta ${S_(x.saldo)}</small>` : x.pagado ? `<small>Pagado el ${fNum(fPago(x))}</small>` : ''}</div><div class="der"><b>${S_(x.monto)}</b><br><span class="est ${estCargo(x)}">${ESTN[estCargo(x)]}</span></div></button>`;
+    const bloque = ym => { const xs = cs.filter(x => x.ym === ym); return `<div class="card"><h3>${May(nMes(ym))}<button class="link" data-act="reporte" data-ym="${esc(ym)}">Enviar reporte</button></h3><p class="ayuda lineas"><b>Fecha de pago: ${fNum(vence(c, ym))}</b>\n${txtPeriodo(c, ym, xs)}</p>${xs.map(fila).join('')}${totalMes(xs)}</div>`; };
+    const totalMes = xs => { const t = k => suma(xs.map(x => x[k])), falta = t('saldo'), pag = r2(t('monto') - falta); return `<div class="tmes"><div class="total"><span>Total del mes</span><span>${S_(t('monto'))}</span></div>${falta ? `<div class="dato"><span>Pagado</span><b>${S_(pag)}</b></div><div class="dato"><span>Falta</span><b class="falta">${S_(falta)}</b></div>` : ''}</div>`; };
     h += `<div class="card"><h3>${esc(c.nombre)}<button class="link" data-act="editar-con" data-id="${esc(c.id)}">Editar</button></h3>
       <span class="ayuda">Por pagar hasta ${nMes(mesHoy())}</span><div class="deuda">${S_(d)}</div>
       ${c.hasta ? `<p class="ayuda">Fecha de salida: ${fNum(c.salida)}.</p>` : ''}${c.desde > mesHoy() ? `<p class="ayuda">Se cobra desde ${nMes(c.desde)}.</p>` : ''}

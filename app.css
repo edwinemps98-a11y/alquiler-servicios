@@ -73,3 +73,5 @@ nav button.on{color:var(--pri);font-weight:800}
 #toast.on{opacity:1;transform:translateX(-50%)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 .cuadre{font-size:13px;letter-spacing:-.01em}.cuadre td+td,.cuadre th+th{padding-left:8px}.cuadre td+td{white-space:nowrap}
+.lineas{white-space:pre-line}.lineas b{color:var(--txt);font-weight:650}
+.tmes{border-top:2px solid var(--pri);margin-top:4px}.tmes .total{font-size:17.5px;padding:10px 0 4px}.tmes .dato{border:0;padding:3px 0}.tmes .falta{color:var(--mal)}
