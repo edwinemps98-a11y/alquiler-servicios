@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
-   Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
+   Todo se guarda en este equipo (IndexedDB). Solo si el dueño lo conecta, se guarda también en su propia hoja de Google. */
 'use strict';
-const VERSION = '2.10.1';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.11.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -71,18 +71,18 @@ function migrar(x) {
   }
   return x;
 }
-let D = NUEVO(), db = null;
+let D = NUEVO(), N = null, db = null;   // N: conexión con Google Sheets
 const S = {v: 'inicio', ym: mesHoy(), con: '', uni: '', abiertos: new Set()};   // abiertos: inquilinos desplegados en Reportes
 const abrirDB = () => new Promise((ok, mal) => {
   const q = indexedDB.open('alquiler-servicios', 1);
   q.onupgradeneeded = () => q.result.createObjectStore('kv');
   q.onsuccess = () => { db = q.result; ok(); }; q.onerror = () => mal(q.error);
 });
-const cargar = () => new Promise((ok, mal) => { const q = db.transaction('kv').objectStore('kv').get('datos'); q.onsuccess = () => { if (q.result) D = migrar(q.result); ok(); }; q.onerror = () => mal(q.error); });
-const escribir = () => new Promise((ok, mal) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(D, 'datos'); t.oncomplete = ok; t.onerror = t.onabort = () => mal(t.error); });
+const cargar = () => new Promise((ok, mal) => { const t = db.transaction('kv'), q = t.objectStore('kv').get('datos'), n = t.objectStore('kv').get('nube'); t.oncomplete = () => { if (q.result) D = migrar(q.result); if (!subiendo) N = n.result || null; ok(); }; t.onerror = t.onabort = () => mal(t.error); });
+const escribir = () => new Promise((ok, mal) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(D, 'datos'); if (N) { N.rev++; t.objectStore('kv').put(N, 'nube'); } t.oncomplete = ok; t.onerror = t.onabort = () => mal(t.error); });
 /* Si no se pudo guardar, se vuelve a lo último guardado para no mostrar algo que se perdería. */
 async function guardar(msg) {
-  try { await escribir(); if (msg) toast(msg); } catch (e) { await cargar(); toast('No se pudo guardar. Revisa el espacio libre.'); }
+  try { await escribir(); if (msg) toast(msg); prontoN(1500); } catch (e) { await cargar(); toast('No se pudo guardar. Revisa el espacio libre.'); }
   pintar();
 }
 
@@ -169,11 +169,11 @@ function vInicio() {
   const pisos = [...new Set(D.unidades.map(u => u.piso))].sort((a, b) => b - a);
   const mostrados = new Set(D.unidades.map(u => enMes(u.id, S.ym)?.id));
   const ex = D.contratos.filter(c => c.hasta && !mostrados.has(c.id) && c.hasta <= mesHoy() && deuda(c) > 0);
-  const viejo = !D.ejemplo && D.pagos.length && (!D.cfg.respaldo || (new Date(hoy()) - new Date(D.cfg.respaldo)) / 864e5 > 30);
+  const viejo = !D.ejemplo && D.pagos.length && !(nubeOn() && Date.now() - N.hora < 2592e6) && (!D.cfg.respaldo || (new Date(hoy()) - new Date(D.cfg.respaldo)) / 864e5 > 30);
   return `<h1>Alquiler y servicios</h1>${D.ejemplo ? `<p class="banner">${D.ejemploViejo ? 'Estos datos de ejemplo son de una versión anterior y no siguen las nuevas fechas de pago. Carga el archivo de ejemplo nuevo en Ajustes, o bórralos.' : 'Estás viendo datos de ejemplo.'} <button class="link" data-act="borrar-ejemplo">Borrarlos y empezar con los míos</button></p>` : ''}${barraMes()}
     <div class="tiles"><div class="tile"><span>Cobrado de este mes</span><b>${S_(suma(delMes.map(x => Math.min(x.pagado, x.monto))))}</b></div>
     <div class="tile"><span>Falta cobrar</span><b>${S_(suma(delMes.map(x => x.saldo)))}</b></div></div>
-    ${S.nueva ? '<p class="banner">Hay una versión nueva de la app. <button class="link" data-act="aplicar">Actualizar</button></p>' : ''}
+    ${S.nueva ? '<p class="banner">Hay una versión nueva de la app. <button class="link" data-act="aplicar">Actualizar</button></p>' : ''}${avisoNube()}
     ${D.contratos.length ? '' : '<p class="banner">Toca un inmueble para registrar a su inquilino y el monto del alquiler.</p>'}
     <div class="edif">${pisos.map(p => { const us = D.unidades.filter(u => u.piso === p); return `<div class="piso ${us.length < 2 ? 'solo' : ''}">${us.map(celda).join('')}</div>`; }).join('')}</div>
     ${ex.length ? `<h2 class="sec">Otros inquilinos con deuda</h2><div class="card">${ex.map(c => `<button class="fila" data-act="contrato" data-id="${esc(c.id)}"><div>${esc(c.nombre)}<small>${esc(nUni(uni(c.unidad)))}, salió el ${fNum(c.salida)}</small></div><b>${S_(deuda(c))}</b></button>`).join('')}</div>` : ''}
@@ -400,7 +400,8 @@ function vResumen() {
 
 const vAjustes = () => `<h1>Ajustes</h1>
   <div class="card"><h3>Datos para que te paguen</h3><p class="ayuda">Se agregan al final del detalle de deuda que envías. Por ejemplo, tu número de Yape o tu cuenta.</p><textarea id="a-pago" aria-label="Datos para que te paguen">${esc(D.cfg.datosPago)}</textarea><button class="btn" data-act="guardar-pago">Guardar datos</button></div>
-  <details class="card desp"><summary><span class="quien"><b>Copia de seguridad</b><small>${D.cfg.respaldo ? 'Última copia: ' + fNum(D.cfg.respaldo) : 'Todavía no has guardado ninguna'}</small></span></summary><p class="ayuda">Los datos están solo en este equipo. Guarda una copia cada mes en Drive o en tu computadora.</p>
+  ${vNube()}
+  <details class="card desp"><summary><span class="quien"><b>Copia de seguridad</b><small>${D.cfg.respaldo ? 'Última copia: ' + fNum(D.cfg.respaldo) : 'Todavía no has guardado ninguna'}</small></span></summary><p class="ayuda">${nubeOn() ? 'Además del guardado en Google Sheets, puedes guardar tus datos en un archivo.' : 'Los datos están solo en este equipo.'} Guarda una copia cada mes en Drive o en tu computadora.</p>
   <button class="btn pri" data-act="respaldo">Guardar copia</button>${NAT ? '<button class="btn" data-act="enviar-copia">Enviar copia a Drive o WhatsApp</button>' : ''}<button class="btn" data-act="restaurar">Cargar una copia</button><button class="btn" data-act="csv">Exportar pagos a Excel (CSV)</button></details>
   <details class="card desp"><summary><span class="quien"><b>Nombres de los inmuebles</b><small>Toca para cambiarlos</small></span></summary>${D.unidades.map(u => `<label class="campo"><span>${u.piso ? u.piso + '.º piso' : 'Casa'}</span><input data-nom="${esc(u.id)}" value="${esc(u.nombre)}" maxlength="40"></label>`).join('')}<button class="btn" data-act="guardar-nom">Guardar nombres</button></details>
   ${NAT ? `<button class="btn" data-act="${S.nueva ? 'aplicar' : 'buscar-version'}">${S.nueva ? 'Actualizar a la versión nueva' : 'Buscar actualización'}</button>` : ''}
@@ -755,6 +756,107 @@ function csv() {
   bajar(`Pagos ${hoy()}.csv`, 'text/csv', b.buffer);
 }
 
+/* ================= Guardado en Google Sheets =================
+   La app escribe en la hoja (servidor-google-sheets/Codigo.gs); la hoja no cambia la app, salvo al recuperar una copia.
+   N se guarda aparte de D para que la clave no vaya en las copias. rev: cambios hechos; subida: último cambio que llegó a la hoja. */
+const nubeOn = () => !!(N && N.url), nubeVa = () => !NAT || !!NAT.nube;   // los APK anteriores al 2.11 no dejan conectarse a Google
+const nubePend = () => N.rev !== N.subida;
+const subible = () => !D.ejemplo && D.contratos.length > 0;
+const guardarN = () => new Promise((ok, mal) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(N, 'nube'); t.oncomplete = ok; t.onerror = t.onabort = () => mal(t.error); });
+async function pedir(url, clave, x) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 60000); let txt;
+  try { txt = await (await fetch(url, {method: 'POST', body: JSON.stringify({clave, ...x}), signal: c.signal})).text(); }
+  catch (e) { throw Object.assign(new Error('No se pudo conectar con la hoja. Revisa tu internet.'), {red: true}); } finally { clearTimeout(t); }
+  let j; try { j = JSON.parse(txt); } catch (e) { throw new Error('La dirección no responde como se espera. Revisa que esté completa y que el acceso sea «Cualquier persona».'); }
+  if (!j.ok) throw Object.assign(new Error(j.error || 'La hoja de Google respondió con un error.'), {codigo: j.codigo});
+  return j;
+}
+const txtDatos = x => `${plural(x.contratos.length, 'inquilino', 'inquilinos')}, ${plural(x.servicios.length, 'reporte', 'reportes')} y ${plural(x.pagos.length, 'pago', 'pagos')}`;
+/* Tablas de la hoja. Tipos: t texto, f fecha, M mes, m dinero, n número. Fechas y meses van como número de día de Sheets, que no depende de la zona horaria. */
+function tablas() {
+  const dia = f => { if (!f) return ''; const [y, m, d] = f.split('-').map(Number); return Date.UTC(y, m - 1, d || 1) / 864e5 + 25569; };
+  const cs = D.contratos.slice().sort((a, b) => D.unidades.indexOf(uni(a.unidad)) - D.unidades.indexOf(uni(b.unidad)) || a.desde.localeCompare(b.desde)), quien = c => [nUni(uni(c.unidad)), c.nombre];
+  const lim = [mesHoy(), ...D.servicios.map(s => s.ym), ...D.pagos.flatMap(p => p.detalle.map(d => d.ym))].sort().pop();
+  const meses = cs.flatMap(c => {
+    const m = new Map(); for (const x of cargos(c, lim)) m.set(x.ym, [...(m.get(x.ym) || []), x]);
+    return [...m].filter(([ym, xs]) => ym <= mesHoy() || xs.some(x => x.pagado) || reg(c, ym)).map(([ym, xs]) => {
+      const falta = suma(xs.map(x => x.saldo));
+      return [dia(ym), dia(vence(c, ym)), ...quien(c), ...ORD.map(k => xs.find(x => x.conc === k)?.monto ?? ''), suma(xs.map(x => x.monto)), suma(xs.map(x => x.pagado)), falta, ESTN[!falta ? 'pagado' : vence(c, ym) < hoy() ? 'vencido' : 'pendiente']];
+    });
+  }).sort((a, b) => b[0] - a[0]);
+  return [
+    {nombre: 'Inquilinos', cols: [['Inmueble', 't'], ['Inquilino', 't'], ['Teléfono', 't'], ['DNI', 't'], ['Ingreso', 'f'], ['Salida', 'f'], ['Alquiler (S/)', 'm'], ['Garantía en tu poder (S/)', 'm'], ['Deuda (S/)', 'm'], ['Nota', 't']],
+      filas: cs.map(c => [...quien(c), c.tel || '', c.dni || '', dia(c.inicio), dia(c.salida), renta(c, c.hasta && c.hasta < mesHoy() ? c.hasta : mesHoy()), garEnPoder(c), deuda(c), c.nota || ''])},
+    {nombre: 'Meses', cols: [['Mes', 'M'], ['Fecha de pago', 'f'], ['Inmueble', 't'], ['Inquilino', 't'], ...ORD.map(k => [CONC[k] + ' (S/)', 'm']), ['Total (S/)', 'm'], ['Pagado (S/)', 'm'], ['Falta (S/)', 'm'], ['Estado', 't']], filas: meses},
+    {nombre: 'Pagos', cols: [['N.º', 'n'], ['Fecha', 'f'], ['Inmueble', 't'], ['Inquilino', 't'], ['Concepto', 't'], ['Mes', 'M'], ['Monto (S/)', 'm'], ['Medio de pago', 't'], ['Nota', 't']],
+      filas: D.pagos.slice().sort((a, b) => b.fecha.localeCompare(a.fecha) || b.n - a.n).flatMap(p => p.detalle.map(d => [p.n, dia(p.fecha), ...quien(con(p.contrato)), CONC[d.conc], dia(d.ym), d.monto, p.metodo, p.nota || '']))},
+    {nombre: 'Luz', cols: [['Mes', 'M'], ['Inmueble', 't'], ['Inquilino', 't'], ['Lectura anterior', 'n'], ['Lectura actual', 'n'], ['Consumo (kWh)', 'n'], ['Precio por kWh (S/)', 'n'], ['Monto (S/)', 'm']],
+      filas: D.servicios.filter(s => s.luz).sort((a, b) => b.ym.localeCompare(a.ym)).map(s => [dia(s.ym), ...quien(con(s.contrato)), s.luz.ant ?? '', s.luz.act ?? '', s.luz.kwh ?? '', s.luz.precio ?? '', s.luz.monto])},
+  ];
+}
+let subiendo = null, relojN = 0;
+const prontoN = ms => { clearTimeout(relojN); relojN = setTimeout(subir, ms); };
+/* Envía todo si hay cambios, o una vez al día para que la hoja muestre la deuda al corriente. Si falla, reintenta al volver a la app, al volver la señal o cada 2 minutos. */
+function subir(ya) {
+  if (!db || !nubeOn() || !nubeVa() || !subible() || (!nubePend() && N.dia === hoy() && ya !== true)) return Promise.resolve(false);
+  return subiendo ||= (async () => {
+    const m = N, rev = m.rev; pintaNube();
+    try {
+      const j = await pedir(m.url, m.clave, {accion: 'guardar', equipo: m.equipo, forzar: !!m.forzar, dia: hoy(), resumen: txtDatos(D), datos: JSON.stringify(D), tablas: tablas()});
+      if (N !== m) return false;   // se desconectó o cambió de hoja mientras tanto
+      Object.assign(m, {subida: rev, dia: hoy(), hora: Date.now(), hoja: j.url, forzar: false, error: '', red: false}); await guardarN(); return true;
+    } catch (e) { if (N === m) { m.error = e.message; m.red = !!e.red; await guardarN().catch(() => {}); if (e.red) prontoN(120000); } return false; }
+    finally { subiendo = null; if (nubeOn() && !N.error && nubePend()) prontoN(1500); pintaNube(); }
+  })();
+}
+const fHora = ms => { const d = new Date(ms); return `${z2(d.getDate())}/${z2(d.getMonth() + 1)}/${d.getFullYear()} a las ${z2(d.getHours())}:${z2(d.getMinutes())}`; };
+function estNube() {
+  if (!nubeOn()) return ['Sin conectar', ''];
+  if (D.ejemplo) return ['Los datos de ejemplo no se envían', '']; if (!D.contratos.length) return ['Conectado. Se guardará al registrar un inquilino', ''];
+  const ult = N.hora ? 'Último guardado: ' + fHora(N.hora) : 'Todavía no se ha guardado';
+  if (subiendo) return ['Guardando…', '']; if (N.error) return [ult, N.red ? 'Hay cambios sin enviar. Se guardarán solos cuando haya internet.' : N.error];
+  return [nubePend() ? 'Hay cambios por enviar' : ult, ''];
+}
+function pintaNube() { const [a, b] = estNube(); if ($('#n-est')) { $('#n-est').textContent = a; if ($('#n-err')) $('#n-err').textContent = b; } else if (S.v === 'inicio' && $('#hoja').hidden && !$('[data-act="ver-nube"]') !== !avisoNube()) pintar(); }
+/* Aviso en Inicio: solo si hay que corregir algo o si lleva más de 2 días sin poder enviar. */
+const avisoNube = () => nubeOn() && subible() && N.error && (!N.red || Date.now() - (N.hora || N.desde) > 1728e5) ? `<p class="banner">${N.red ? 'Hace más de 2 días que no se puede guardar en Google Sheets. Revisa tu internet.' : 'No se pudo guardar en Google Sheets. ' + esc(N.error)} <button class="link" data-act="ver-nube">Ver</button></p>` : '';
+function vNube() {
+  const [a, b] = estNube();
+  return `<details class="card desp" data-desp="nube" ${S.abiertos.has('nube') ? 'open' : ''}><summary><span class="quien"><b>Guardado en Google Sheets</b><small id="n-est">${esc(a)}</small></span></summary>${!nubeVa() ? '<p class="ayuda">Para usarlo, instala la versión nueva del APK encima de la actual, sin desinstalarla. Tus datos se conservan.</p>' : nubeOn() ? `<p id="n-err" class="error" role="status">${esc(b)}</p><p class="ayuda">Cada cambio se guarda solo en tu hoja. Lo que edites en la hoja no cambia la app.</p>
+    ${N.hoja ? `<a class="btn pri" href="${esc(N.hoja)}" target="_blank" rel="noopener">Abrir mi hoja</a>` : ''}<button class="btn" data-act="subir">Guardar ahora</button><button class="btn" data-act="copias-nube">Recuperar una copia</button><button class="btn peligro" data-act="desconectar">Desconectar</button>`
+    : `<p class="ayuda">Guarda sola una copia de todo en una hoja de tu cuenta de Google. Pega la dirección y la clave del script de esa hoja.</p>${campo('n-url', 'Dirección (termina en /exec)', '', 'inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"')}${campo('n-clave', 'Clave', '', 'autocomplete="off" autocapitalize="off" spellcheck="false"')}<p id="n-err" class="error" role="alert"></p><button class="btn pri" data-act="conectar">Conectar</button>`}</details>`;
+}
+async function conectar(d, b) {
+  const url = val('n-url').split(/[?#]/)[0], clave = val('n-clave'), mal = m => { if ($('#n-err')) $('#n-err').textContent = m; else toast(m); };
+  if (!/^https:\/\/script\.google\.com\/(a\/)?macros\/[\w.\/-]+\/exec$/.test(url)) return mal('La dirección debe empezar con https://script.google.com/ y terminar en /exec.');
+  if (!clave) return mal('Escribe la clave del script.');
+  mal(''); b.disabled = true; b.textContent = 'Conectando…';
+  let j; try { j = await pedir(url, clave, {accion: 'copias'}); } catch (e) { b.disabled = false; b.textContent = 'Conectar'; return mal(e.red ? 'No se pudo conectar. Revisa tu internet, la dirección y que el acceso del script sea «Cualquier persona».' : e.message); }
+  const x = {url, clave, equipo: uid(), hoja: j.url, rev: 1, subida: 0, desde: Date.now(), dia: '', hora: 0, error: ''}, u = j.copias[0];
+  if (!u) return usarHoja(x, 'Conectado a tu hoja');
+  F = {x, copias: j.copias};
+  hoja('La hoja ya tiene datos', `<p>Última copia: ${fHora(u.hora)}, con ${esc(u.resumen)}.</p><button class="btn pri" data-act="recuperar" data-i="0">Recuperar esos datos en este equipo</button><p class="ayuda">Reemplaza lo que hay ahora en este equipo${D.contratos.length ? ` (${txtDatos(D)})` : ''}.</p>
+    ${subible() ? '<button class="btn" data-act="usar-equipo">Seguir con los datos de este equipo</button><p class="ayuda">La hoja mostrará los datos de este equipo. Las copias anteriores se conservan.</p>' : ''}`);
+  b.disabled = false; b.textContent = 'Conectar';
+}
+async function usarHoja(x, msg) {
+  const antes = N; N = x; try { await guardarN(); } catch (e) { N = antes; return toast('No se pudo guardar. Revisa el espacio libre.'); }
+  S.abiertos.add('nube'); if (msg) toast(msg); pintar(); subir();
+}
+async function hCopias(d, b) {
+  b.disabled = true; let j; try { j = await pedir(N.url, N.clave, {accion: 'copias'}); } catch (e) { return toast(e.message); } finally { b.disabled = false; }
+  if (!j.copias.length) return toast('La hoja todavía no tiene copias.');
+  F = {copias: j.copias}; hoja('Recuperar una copia', `<p class="ayuda">Se guarda una copia por cada día con cambios, hasta 30. Elige cuál quieres recuperar.</p><div class="card">${j.copias.map((c, i) => `<button class="fila" data-act="recuperar" data-i="${i}"><div>${fHora(c.hora)}<small>${esc(c.resumen)}</small></div></button>`).join('')}</div>`);
+}
+async function recuperar(d, b) {
+  const {copias, x: nuevo} = F, c = copias[+d.i], de = nuevo || N; b.disabled = true;
+  let x; try { x = JSON.parse((await pedir(de.url, de.clave, {accion: 'leer', dia: c.dia, equipo: c.equipo})).datos); } catch (e) { b.disabled = false; return toast(e.message); }
+  if (!valida(x)) { b.disabled = false; return toast('Esa copia no se puede leer.'); } x = migrar(x);
+  confirmar('Recuperar copia', `La copia del ${fHora(c.hora)} tiene ${txtDatos(x)}. Reemplazará todo lo que hay ahora en este equipo.`, 'Reemplazar', async () => {
+    if (nuevo) N = {...nuevo, forzar: true}; D = x; S.v = 'inicio'; S.con = ''; await guardar('Copia recuperada');
+  });
+}
+
 /* ================= Eventos ================= */
 const ir = v => { S.v = v; pintar(); scrollTo(0, 0); };
 const ACT = {
@@ -772,11 +874,15 @@ const ACT = {
   reporte: d => enviarReporte(d.id || S.con, d.ym), rep: d => hReporte(d.id, d.ym), 'borrar-rep': d => borrarReporte(d.id, d.ym), 'guardar-rep': guardarReporte, luz: d => hLuz(d.id),
   'borrar-ejemplo': () => confirmar('Borrar datos de ejemplo', 'Se borrarán todos los inquilinos, reportes y pagos de este equipo para que empieces con los tuyos. No se puede deshacer.', 'Borrar todo', () => { D = NUEVO(); S.v = 'inicio'; S.con = ''; guardar('Listo para registrar tus datos'); }),
   cerrar, confirmar: () => { const f = alConfirmar; cerrar(); f && f(); },
+  conectar, recuperar, 'copias-nube': hCopias, 'ver-nube': () => { S.abiertos.add('nube'); ir('ajustes'); },
+  subir: async () => { if (!subible()) return toast(D.ejemplo ? 'Los datos de ejemplo no se envían.' : 'Todavía no hay datos para guardar.'); if (await subir(true)) toast('Guardado en Google Sheets'); else toast(N?.error || 'No se pudo guardar.'); },
+  'usar-equipo': () => { const x = {...F.x, forzar: true}; cerrar(); usarHoja(x, 'Conectado a tu hoja'); },
+  desconectar: () => confirmar('Desconectar', 'Los cambios dejarán de guardarse en Google Sheets. La hoja y los datos de este equipo se conservan.', 'Desconectar', () => { const antes = N; N = null; clearTimeout(relojN); const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').delete('nube'); t.oncomplete = () => { toast('Desconectado'); pintar(); }; t.onabort = () => { N = antes; toast('No se pudo desconectar.'); }; }),
   respaldo, restaurar: () => $('#f-restaurar').click(), csv,
   'guardar-pago': () => { D.cfg.datosPago = val('a-pago'); guardar('Datos guardados'); },
   'guardar-nom': () => { $$('[data-nom]').forEach(i => { if (i.value.trim()) uni(i.dataset.nom).nombre = i.value.trim(); }); guardar('Nombres guardados'); },
 };
-document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) ACT[b.dataset.act](b.dataset); else if (e.target.id === 'hoja' && !$('#hoja input, #hoja select')) cerrar(); });
+document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) ACT[b.dataset.act](b.dataset, b); else if (e.target.id === 'hoja' && !$('#hoja input, #hoja select')) cerrar(); });
 /* Recuerda qué inquilinos están desplegados al cambiar de mes o guardar. */
 document.addEventListener('toggle', e => { const id = e.target.dataset?.desp; if (id && e.target.isConnected) S.abiertos[e.target.open ? 'add' : 'delete'](id); }, true);
 document.addEventListener('keydown', e => {
@@ -788,10 +894,11 @@ document.addEventListener('input', e => { const k = e.target.dataset.calc; if (k
   else if (k === 'ingreso') { txtDia(); if (!F.id && FECHA.test(val('c-ini'))) { const m = val('c-ini').slice(0, 7); $('#c-desde').value = m > mesHoy() ? m : mesHoy(); } } });
 $('#f-restaurar').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) restaurar(f); });
 /* Al volver a la app se releen los datos, por si se cambiaron en otra pestaña o cambió el día. */
-document.addEventListener('visibilitychange', () => { if (!document.hidden && db && $('#hoja').hidden && S.v !== 'ajustes') cargar().then(pintar); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && db && $('#hoja').hidden && S.v !== 'ajustes') cargar().then(pintar).then(() => subir()); else if (db) subir(); });
+addEventListener('online', () => subir());
 
 (async () => {
-  try { await abrirDB(); await cargar(); pintar(); if (NAT) NAT.lista(); /* avisa que esta versión abrió bien */ navigator.storage?.persist?.(); }
+  try { await abrirDB(); await cargar(); pintar(); subir(); if (NAT) NAT.lista(); /* avisa que esta versión abrió bien */ navigator.storage?.persist?.(); }
   catch (e) { console.error(e); $('#vista').innerHTML = '<p class="vacio">No se pudieron abrir los datos en este navegador. Si usas una ventana privada, abre la app en una normal.</p>'; }
   if (!NAT && 'serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 })();
