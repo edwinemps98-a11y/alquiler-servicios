@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.5.2';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.5.3';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -485,12 +485,12 @@ function hPago(usar) {
   hoja(usar ? 'Usar la garantía' : 'Registrar pago', `<p class="ayuda">${usar ? `Tienes ${S_(disp)} de garantía de ${esc(c.nombre)}.` : `${esc(c.nombre)} debe ${S_(debe)}.`}</p>
     ${campo('p-monto', usar ? 'Monto a usar (S/)' : 'Monto recibido (S/)', '', DIN + ' class="grande" data-calc="pmonto" placeholder="0.00"')}
     ${debe && (!usar || disp >= debe) ? `<button class="link" data-act="pago-todo">Pagó todo (${S_(debe)})</button>` : ''}
-    <p class="ayuda">${usar ? 'Cubre primero los alquileres y después agua, luz y gas.' : 'Se reparte solo, desde el mes más antiguo: alquiler, agua, luz y gas.'} Puedes corregirlo aquí abajo.</p>
+    <p class="ayuda">Se reparte solo, desde el mes más antiguo: alquiler, agua, luz y gas. Puedes corregirlo aquí abajo.</p>
     <div id="p-lineas"></div>
     <div class="total"><span>Total</span><span id="p-tot"></span></div><p class="ayuda" id="p-info" aria-live="polite"></p><p class="ayuda" id="p-gar"></p>
     <div class="dos">${campo('p-fecha', 'Fecha de pago', hoy(), `type="date" max="${hoy()}"`)}<label class="campo"><span>Medio de pago</span><select id="p-met" data-calc="pago">${(usar ? [MGAR] : disp > 0 ? [...METODOS, MGAR] : METODOS).map(m => `<option>${m}</option>`).join('')}</select></label></div>
     ${campo('p-nota', 'Nota (opcional)', '', 'maxlength="120" placeholder="N.º de operación"')}${pie}<button class="btn pri" data-act="guardar-pago-inq">Guardar pago</button>`);
-  if (usar) { const alq = suma(F.cs.filter(x => x.conc === 'alq').map(x => x.saldo)); if (alq) $('#p-monto').value = Math.min(alq, disp).toFixed(2); }
+  if (usar && debe) $('#p-monto').value = Math.min(debe, disp).toFixed(2);
   distribuir(); $('#p-monto').focus();
 }
 const mesesPago = lim => { F.lim = lim; F.cs = pendientes(con(S.con), lim).filter(x => !F.usar || x.conc !== 'gar'); };
@@ -503,8 +503,7 @@ function pintaLineas(lin) {
 function distribuir() {
   let resto = leer(val('p-monto')); resto = resto > 0 ? resto : 0;
   mesesPago(F.base); for (let k = 0; k < 12 && suma(F.cs.map(x => x.saldo)) < resto && hayMas(); k++) mesesPago(masMes(F.lim, 1));
-  const lin = {}, orden = F.usar ? [...F.cs.filter(x => x.conc === 'alq'), ...F.cs.filter(x => x.conc !== 'alq')] : F.cs;   // la garantía cubre primero los alquileres
-  for (const x of orden) { const m = Math.min(x.saldo, resto); if (m > 0) { lin[x.ym + '|' + x.conc] = {on: true, m: m.toFixed(2)}; resto = r2(resto - m); } }
+  const lin = {}; for (const x of F.cs) { const m = Math.min(x.saldo, resto); if (m > 0) { lin[x.ym + '|' + x.conc] = {on: true, m: m.toFixed(2)}; resto = r2(resto - m); } }
   pintaLineas(lin);
 }
 /* Lo que falta repartir del monto recibido, o null si no se escribió un monto. */
@@ -551,12 +550,12 @@ function hGarantia() {
   hoja('Garantía', `<p class="ayuda lineas"><b>${esc(c.nombre)}</b>\n${esc(nUni(uni(c.unidad)))}</p>
     <div class="card"><span class="ayuda">${c.garDevuelta ? 'Ya fue devuelta o descontada' : 'Tienes en tu poder'}</span><div class="deuda">${S_(garEnPoder(c))}</div>${dato('Monto acordado', c.garantia)}${porPagar ? dato('Le falta pagar', porPagar) : ''}${usada ? dato('Usada para pagos', usada) : ''}${rep ? dato('Repuesta', rep) : ''}${falta ? dato('Falta reponer', falta) : ''}</div>
     ${falta ? '<p class="ayuda">Lo que falta reponer no se suma a su deuda ni sale en los reportes.</p>' : ''}
-    ${garEnPoder(c) > 0 ? '<button class="btn pri" data-act="usar-gar">Usar para pagar el alquiler</button>' : ''}${falta && !c.garDevuelta ? '<button class="btn" data-act="reponer">Registrar reposición</button>' : ''}<button class="btn" data-act="gar-monto">Cambiar el monto acordado</button>
+    ${garEnPoder(c) > 0 ? '<button class="btn pri" data-act="usar-gar">Usar para pagar la deuda</button>' : ''}${falta && !c.garDevuelta ? '<button class="btn" data-act="reponer">Registrar reposición</button>' : ''}<button class="btn" data-act="gar-monto">Cambiar el monto acordado</button>
     ${movs.length ? `<h2 class="sec">Movimientos</h2><div class="card">${movs.map(x => `<button class="fila" ${x.a}><div>${esc(x.t)}<small>${fNum(x.f)}</small></div><b>${x.m < 0 ? '−' : '+'} ${S_(Math.abs(x.m))}</b></button>`).join('')}</div><p class="ayuda">Toca un movimiento para verlo o eliminarlo.</p>` : ''}`);
 }
 function hGarMonto() {
   const c = con(S.con);
-  hoja('Monto de la garantía', `<p class="ayuda">${c.garCobra && alIngreso(c) ? 'Si lo subes, la diferencia se agrega a su deuda, en el mes de su ingreso.' : 'Escribe el monto que te entregó.'} Para pagar el alquiler con la garantía no cambies este monto: usa el botón «Usar para pagar el alquiler».</p>${campo('g-gar', 'Monto acordado (S/)', c.garantia ? c.garantia.toFixed(2) : '', DIN)}${pie}<button class="btn pri" data-act="guardar-gar">Guardar</button>`);
+  hoja('Monto de la garantía', `<p class="ayuda">${c.garCobra && alIngreso(c) ? 'Si lo subes, la diferencia se agrega a su deuda, en el mes de su ingreso.' : 'Escribe el monto que te entregó.'} Para pagar el alquiler con la garantía no cambies este monto: usa el botón «Usar para pagar la deuda».</p>${campo('g-gar', 'Monto acordado (S/)', c.garantia ? c.garantia.toFixed(2) : '', DIN)}${pie}<button class="btn pri" data-act="guardar-gar">Guardar</button>`);
 }
 function guardarGar() {
   const c = con(S.con), m = leer(val('g-gar')); if (!(m >= 0)) return error('Escribe un monto válido.');
