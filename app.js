@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.5.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.5.1';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -376,7 +376,7 @@ const vAjustes = () => `<h1>Ajustes</h1>
   <div class="card"><h3>Datos para que te paguen</h3><p class="ayuda">Se agregan al final del detalle de deuda que envías. Por ejemplo, tu número de Yape o tu cuenta.</p><textarea id="a-pago" aria-label="Datos para que te paguen">${esc(D.cfg.datosPago)}</textarea><button class="btn" data-act="guardar-pago">Guardar datos</button></div>
   <div class="card"><h3>Copia de seguridad</h3><p class="ayuda">Los datos están solo en este equipo. Guarda una copia cada mes en Drive o en tu computadora. ${D.cfg.respaldo ? 'Última copia: ' + fNum(D.cfg.respaldo) + '.' : 'Todavía no has guardado ninguna.'}</p>
   <button class="btn pri" data-act="respaldo">Guardar copia</button>${NAT ? '<button class="btn" data-act="enviar-copia">Enviar copia a Drive o WhatsApp</button>' : ''}<button class="btn" data-act="restaurar">Cargar una copia</button></div>
-  <div class="card"><h3>Nombres de los inmuebles</h3>${D.unidades.map(u => `<label class="campo"><span>${u.piso ? u.piso + '.º piso' : 'Casa'}</span><input data-nom="${esc(u.id)}" value="${esc(u.nombre)}" maxlength="40"></label>`).join('')}<button class="btn" data-act="guardar-nom">Guardar nombres</button></div>
+  <details class="card desp"><summary><span class="quien"><b>Nombres de los inmuebles</b><small>Toca para cambiarlos</small></span></summary>${D.unidades.map(u => `<label class="campo"><span>${u.piso ? u.piso + '.º piso' : 'Casa'}</span><input data-nom="${esc(u.id)}" value="${esc(u.nombre)}" maxlength="40"></label>`).join('')}<button class="btn" data-act="guardar-nom">Guardar nombres</button></details>
   ${NAT ? `<button class="btn" data-act="${S.nueva ? 'aplicar' : 'buscar-version'}">${S.nueva ? 'Actualizar a la versión nueva' : 'Buscar actualización'}</button>` : ''}
   <p class="ayuda">Versión ${VERSION}</p>`;
 
