@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.0.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.1.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -71,7 +71,7 @@ function migrar(x) {
   return x;
 }
 let D = NUEVO(), db = null;
-const S = {v: 'inicio', ym: mesHoy(), anio: mesHoy().slice(0, 4), con: '', uni: ''};
+const S = {v: 'inicio', ym: mesHoy(), anio: mesHoy().slice(0, 4), con: '', uni: '', abiertos: new Set()};   // abiertos: inquilinos desplegados en Reportes
 const abrirDB = () => new Promise((ok, mal) => {
   const q = indexedDB.open('alquiler-servicios', 1);
   q.onupgradeneeded = () => q.result.createObjectStore('kv');
@@ -316,12 +316,12 @@ function vReportes() {
   const cs = D.unidades.flatMap(u => contratosDe(u.id).slice().reverse()).map(c => ({c, m: proximo(c, S.ym), falta: faltaServ(c, S.ym)})).filter(x => x.m.xs.length || x.falta.length);
   const tarjeta = ({c, m, falta}) => {
     const s = reg(c, S.ym), edita = falta.length || SERV.some(k => montoServ(s, k) !== null), id = `data-id="${esc(c.id)}" data-ym="${S.ym}"`;
-    return `<div class="card"><h3>${esc(c.nombre)}<span class="est ${falta.length ? 'pendiente' : 'pagado'}">${falta.length ? 'Por completar' : 'Completo'}</span></h3>
-      <p class="ayuda lineas">${esc(nUni(uni(c.unidad)))}\nFecha de pago: ${fNum(vence(c, S.ym))}</p>
+    return `<details class="card desp" data-desp="${esc(c.id)}" ${S.abiertos.has(c.id) ? 'open' : ''}><summary><span class="quien"><b>${esc(c.nombre)}</b><small>${esc(nUni(uni(c.unidad)))}</small></span><span class="der"><b>${S_(m.monto)}</b><span class="est ${falta.length ? 'pendiente' : 'pagado'}">${falta.length ? 'Por completar' : 'Completo'}</span></span></summary>
+      <p class="ayuda">Fecha de pago: ${fNum(vence(c, S.ym))}</p>
       ${ORD.map(k => { const x = m.xs.find(x => x.conc === k), kwh = k === 'luz' ? s?.luz?.kwh : null; return x || falta.includes(k) ? `<div class="dato"><span>${CONC[k]}${kwh != null ? ` (${nk(kwh)} kWh)` : ''}</span>${x ? `<b>${S_(x.monto)}</b>` : '<b class="porag">Falta agregar</b>'}</div>` : ''; }).join('')}
       <div class="tmes"><div class="total"><span>Total del mes</span><span>${S_(m.monto)}</span></div></div>
       ${edita ? `<button class="btn ${falta.length ? 'pri' : ''}" data-act="rep" ${id}>${falta.length ? 'Crear reporte' : 'Editar reporte'}</button>` : ''}${m.xs.length ? `<button class="btn ${falta.length ? '' : 'pri'}" data-act="reporte" ${id}>Enviar reporte</button>` : ''}
-      ${c.serv.luz || s?.luz ? `<button class="link" data-act="luz" data-id="${esc(c.id)}">Historial de luz (kWh)</button>` : ''}</div>`;
+      ${c.serv.luz || s?.luz ? `<button class="link" data-act="luz" data-id="${esc(c.id)}">Historial de luz (kWh)</button>` : ''}</details>`;
   };
   return `<h1>Reportes por inquilino</h1>${barraMes()}<p class="ayuda">Se cobran en la fecha de pago de ${nMes(S.ym)}. Los servicios corresponden al mes que terminó.</p>${cs.map(tarjeta).join('') || `<p class="vacio">${D.contratos.length ? 'No hay inquilinos con cobros este mes.' : 'Registra primero a tus inquilinos en Inicio.'}</p>`}`;
 }
@@ -605,6 +605,8 @@ const ACT = {
   'guardar-nom': () => { $$('[data-nom]').forEach(i => { if (i.value.trim()) uni(i.dataset.nom).nombre = i.value.trim(); }); guardar('Nombres guardados'); },
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) ACT[b.dataset.act](b.dataset); else if (e.target.id === 'hoja' && !$('#hoja input, #hoja select')) cerrar(); });
+/* Recuerda qué inquilinos están desplegados al cambiar de mes o guardar. */
+document.addEventListener('toggle', e => { const id = e.target.dataset?.desp; if (id && e.target.isConnected) S.abiertos[e.target.open ? 'add' : 'delete'](id); }, true);
 document.addEventListener('keydown', e => {
   if ($('#hoja').hidden) return; if (e.key === 'Escape') return cerrar();
   if (e.key === 'Tab') { const f = $$('#hoja button, #hoja a, #hoja input, #hoja select, #hoja summary').filter(x => !x.disabled && x.offsetParent), a = e.shiftKey ? f[0] : f[f.length - 1]; if (document.activeElement === a) { e.preventDefault(); (e.shiftKey ? f[f.length - 1] : f[0]).focus(); } }

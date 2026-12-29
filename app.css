@@ -80,3 +80,8 @@ nav button.on{color:var(--pri);font-weight:800}
 .calc{background:var(--suave);border-radius:11px;padding:11px 13px;font-size:15px;display:grid;gap:2px}.calc b{font-size:20px;font-variant-numeric:tabular-nums}
 .hist{display:grid;grid-template-columns:1fr auto;gap:3px 10px;width:100%;text-align:left;padding:10px 0;border-bottom:1px solid #ececf4}.hist:last-child{border:0}.hist b{text-align:right;font-variant-numeric:tabular-nums}
 .hist i{grid-column:1/-1;height:8px;background:#f1ece0;border-radius:4px}.hist u{display:block;height:8px;background:#a36a00;border-radius:4px}.hist small{color:var(--sub);font-size:13.5px}.hist .mon{text-align:right}
+.desp{padding:0 14px}.desp[open]{padding-bottom:14px}
+.desp summary{display:flex;align-items:center;gap:10px;padding:13px 0;color:var(--txt);font-weight:400;list-style:none}.desp summary::-webkit-details-marker{display:none}
+.desp summary::after{content:"";width:9px;height:9px;border:solid var(--pri);border-width:0 2.5px 2.5px 0;transform:translateY(-3px) rotate(45deg);flex:none;margin:0 3px}.desp[open] summary::after{transform:translateY(2px) rotate(225deg)}
+.desp .quien{flex:1;min-width:0}.desp .quien b{display:block;line-height:1.25;overflow-wrap:anywhere}.desp small{color:var(--sub);font-size:13.5px}
+.desp .der{display:grid;justify-items:end;gap:4px;flex:none;font-variant-numeric:tabular-nums}.desp[open] summary{border-bottom:1px solid #ececf4;margin-bottom:8px}
