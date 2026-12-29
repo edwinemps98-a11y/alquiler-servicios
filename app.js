@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.7.1';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.8.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -357,7 +357,7 @@ function vReportes() {
     return `<details class="card desp" data-desp="${esc(c.id)}" ${S.abiertos.has(c.id) ? 'open' : ''}><summary><span class="quien"><b>${esc(c.nombre)}</b><small>${esc(nUni(uni(c.unidad)))}</small><small>Fecha de pago: ${fNum(vence(c, S.ym))}</small></span><span class="der"><b>${S_(m.monto)}</b><span class="est ${falta.length ? 'pendiente' : 'pagado'}">${falta.length ? 'Por completar' : 'Completo'}</span></span></summary>
       ${ORD.map(k => { const x = m.xs.find(x => x.conc === k), kwh = k === 'luz' ? s?.luz?.kwh : null; return x || falta.includes(k) ? `<div class="dato"><span>${CONC[k]}${kwh != null ? ` (${nk(kwh)} kWh)` : ''}</span>${x ? `<b>${S_(x.monto)}</b>` : '<b class="porag">Falta agregar</b>'}</div>` : ''; }).join('')}
       <div class="tmes"><div class="total"><span>Total del mes</span><span>${S_(m.monto)}</span></div></div>
-      ${edita ? `<button class="btn ${falta.length ? 'pri' : ''}" data-act="rep" ${id}>${falta.length ? 'Crear reporte' : 'Editar reporte'}</button>` : ''}${m.xs.length ? `<button class="btn ${falta.length ? '' : 'pri'}" data-act="reporte" ${id}>Enviar reporte</button>` : ''}
+      ${edita ? `<button class="btn ${falta.length ? 'pri' : ''}" data-act="rep" ${id}>${falta.length ? 'Crear reporte' : 'Editar reporte'}</button>` : ''}${m.xs.length ? `<button class="btn ${falta.length ? '' : 'pri'}" data-act="reporte" ${id}>Enviar reporte</button>` : ''}${SERV.some(k => montoServ(s, k) !== null) ? `<button class="btn peligro" data-act="borrar-rep" ${id}>Borrar reporte</button>` : ''}
       ${c.serv.luz || s?.luz ? `<button class="link" data-act="luz" data-id="${esc(c.id)}">Historial de luz (kWh)</button>` : ''}</details>`;
   };
   return `<h1>Reportes por inquilino</h1>${barraMes()}<p class="ayuda">Se cobran en la fecha de pago de ${nMes(S.ym)}. Los servicios corresponden al mes que terminó.</p>${cs.map(tarjeta).join('') || `<p class="vacio">${D.contratos.length ? 'No hay inquilinos con cobros este mes.' : 'Registra primero a tus inquilinos en Inicio.'}</p>`}`;
@@ -628,10 +628,13 @@ async function hConstancia(p) {
 }
 
 /* ----- Reporte del mes: agua y gas a mano, luz por lecturas del medidor ----- */
+/* Último monto de agua de ese inquilino antes de ese mes: se propone igual en el reporte nuevo. */
+const aguaPrevia = (c, ym) => D.servicios.filter(s => s.contrato === c.id && s.ym < ym && s.agua != null).sort((a, b) => b.ym.localeCompare(a.ym))[0];
 function hReporte(cid, ym) {
   const c = con(cid), s = reg(c, ym), falta = faltaServ(c, ym), pide = k => falta.includes(k) || montoServ(s, k) !== null, l = s?.luz, prev = lecturaPrevia(c, ym);
   F = {rep: cid, ym, pide: SERV.filter(pide), fijo: suma(cargos(c, ym).filter(x => x.ym === ym && !SERV.includes(x.conc)).map(x => x.monto))};
-  const monto = k => pide(k) ? `<div class="card"><h3><span class="tit">${ic(k)}${CONC[k]}</span></h3>${campo('s-' + k, 'Monto (S/)', montoServ(s, k)?.toFixed(2), DIN + ' data-calc="reporte"')}</div>` : '';
+  const ag = montoServ(s, 'agua') === null ? aguaPrevia(c, ym) : null, ayuda = {agua: ag ? `Es el mismo monto de ${nMes(ag.ym)}. Cámbialo solo si varió.` : '', gas: 'Se escribe a mano cada mes, cuando llega el recibo. Puedes guardar sin el gas y agregarlo después.'};
+  const monto = k => pide(k) ? `<div class="card"><h3><span class="tit">${ic(k)}${CONC[k]}</span></h3>${campo('s-' + k, 'Monto (S/)', (montoServ(s, k) ?? (k === 'agua' ? ag?.agua : null))?.toFixed(2), DIN + ' data-calc="reporte"', ayuda[k])}</div>` : '';
   const no = SERV.filter(k => !pide(k) && !c.serv[k]);
   hoja('Reporte de ' + nMes(ym), `<p class="ayuda lineas"><b>${esc(c.nombre)}</b>\n${esc(nUni(uni(c.unidad)))}\nServicios ${periodo(c, masMes(ym, -1))}</p>
     ${monto('agua')}
@@ -660,6 +663,12 @@ function calcReporte() {
   const l = F.pide.includes('luz') ? leerLuz() : null, m = k => F.pide.includes(k) ? leer(val('s-' + k)) || 0 : 0;
   if (F.pide.includes('luz')) $('#s-luz').innerHTML = !l ? 'Escribe la lectura actual para calcular el monto.' : l.mal ? esc(l.mal) : l.act == null ? `<b>${S_(l.monto)}</b>` : `<span>${nk(l.act)} − ${nk(l.ant)} = ${nk(l.kwh)} kWh</span><span>${nk(l.kwh)} kWh × ${nPrecio(l.precio)}</span><b>${S_(l.monto)}</b>`;
   $('#s-tot').textContent = S_(suma([F.fijo, m('agua'), m('gas'), l?.monto || 0]));
+}
+/* Borra el agua, la luz y el gas de ese mes. El alquiler no es parte del reporte: se calcula solo. */
+function borrarReporte(cid, ym) {
+  const c = con(cid), s = reg(c, ym), ks = SERV.filter(k => montoServ(s, k) !== null), pag = ks.filter(k => pagadoEn(cid, ym, k));
+  if (pag.length) return hoja('No se puede borrar', `<p>${esc(c.nombre)} ya pagó ${lista(pag.map(k => `${S_(pagadoEn(cid, ym, k))} de ${CONC[k].toLowerCase()}`))} de ${nMes(ym)}. Si borras el reporte, ese dinero quedaría sin cobro.</p><p class="ayuda">Para corregir un monto usa «Editar reporte». Para borrarlo todo, elimina primero el pago en Inicio, dentro de «Historial de pagos».</p><button class="btn pri" data-act="cerrar">Entendido</button>`);
+  confirmar('Borrar reporte', `Se borrará ${lista(ks.map(k => `${CONC[k].toLowerCase()} (${S_(montoServ(s, k))})`))} de ${c.nombre} en ${nMes(ym)}${s.luz?.act != null ? ', junto con la lectura del medidor' : ''}. El alquiler no cambia. No se puede deshacer.`, 'Borrar', () => { D.servicios = D.servicios.filter(x => x !== s); guardar('Reporte borrado'); });
 }
 function guardarReporte() {
   const c = con(F.rep), ym = F.ym, viejo = reg(c, ym), x = {contrato: c.id, ym, agua: null, gas: null, luz: null};
@@ -738,7 +747,7 @@ const ACT = {
   reponer: hReponer, 'guardar-repo': guardarRepo, 'borrar-repo': d => borrarRepo(d.id),
   cobrar: hCuenta, 'img-enviar': enviarImg, 'img-guardar': () => bajar(F.nombre, 'image/jpeg', F.blob),
   'enviar-copia': enviarCopia, aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
-  reporte: d => enviarReporte(d.id || S.con, d.ym), rep: d => hReporte(d.id, d.ym), 'guardar-rep': guardarReporte, luz: d => hLuz(d.id),
+  reporte: d => enviarReporte(d.id || S.con, d.ym), rep: d => hReporte(d.id, d.ym), 'borrar-rep': d => borrarReporte(d.id, d.ym), 'guardar-rep': guardarReporte, luz: d => hLuz(d.id),
   'borrar-ejemplo': () => confirmar('Borrar datos de ejemplo', 'Se borrarán todos los inquilinos, reportes y pagos de este equipo para que empieces con los tuyos. No se puede deshacer.', 'Borrar todo', () => { D = NUEVO(); S.v = 'inicio'; S.con = ''; guardar('Listo para registrar tus datos'); }),
   cerrar, confirmar: () => { const f = alConfirmar; cerrar(); f && f(); },
   respaldo, restaurar: () => $('#f-restaurar').click(), csv,
