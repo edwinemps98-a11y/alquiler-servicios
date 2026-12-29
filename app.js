@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.1.1';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.2.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -87,7 +87,7 @@ async function guardar(msg) {
 
 /* ================= Cálculos ================= */
 const CONC = {alq: 'Alquiler', gar: 'Garantía', agua: 'Agua', luz: 'Luz', gas: 'Gas natural'}, SERV = ['agua', 'luz', 'gas'], ORD = Object.keys(CONC);
-const METODOS = ['Efectivo', 'Yape', 'Plin', 'Transferencia', 'Depósito', 'Otro'];
+const METODOS = ['Efectivo', 'Yape', 'Plin', 'Transferencia', 'Depósito', 'Otro'], MGAR = 'Garantía';   // MGAR: pago hecho con dinero de la garantía
 const uni = id => D.unidades.find(u => u.id === id);
 const con = id => D.contratos.find(c => c.id === id);
 const nUni = u => u.nombre + (u.piso ? ` (${u.piso}.º piso)` : '');
@@ -117,7 +117,12 @@ function txtPeriodo(c, ym, cs) {
   return t.join('\n');   // una línea por oración
 }
 const garCargo = c => c.garCobra && alIngreso(c) ? c.garantia || 0 : 0;
-const garEnPoder = c => c.garDevuelta ? 0 : c.garCobra && alIngreso(c) ? pagadoEn(c.id, c.desde, 'gar') : c.garantia || 0;
+/* Garantía: lo recibido, menos lo usado para pagar (pagos con medio MGAR), más lo repuesto (c.garRep). */
+const garRecibida = c => c.garCobra && alIngreso(c) ? pagadoEn(c.id, c.desde, 'gar') : c.garantia || 0;
+const garUsada = c => suma(D.pagos.filter(p => p.contrato === c.id && p.metodo === MGAR).flatMap(p => p.detalle.map(d => d.monto)));
+const garRepuesta = c => suma((c.garRep || []).map(m => m.monto));
+const garSaldo = c => r2(garRecibida(c) - garUsada(c) + garRepuesta(c));
+const garEnPoder = c => c.garDevuelta ? 0 : garSaldo(c);
 const reg = (c, ym) => D.servicios.find(s => s.contrato === c.id && s.ym === ym);
 const montoServ = (s, k) => (k === 'luz' ? s?.luz?.monto : s?.[k]) ?? null;
 /* Servicios que le tocan ese mes y todavía no se agregan. */
@@ -281,7 +286,7 @@ function txtPago(p) {
     const total = todos.find(x => x.ym === d.ym && x.conc === d.conc).monto, antes = suma(previos.filter(x => x.ym === d.ym && x.conc === d.conc).map(x => x.monto)), resta = r2(total - antes - d.monto);
     return `• ${CONC[d.conc]} de ${nMes(d.ym)}: ${S_(d.monto)}${resta > 0 ? ` (a cuenta de ${S_(total)})` : antes ? ` (completa ${S_(total)})` : ''}`;
   };
-  return `Hola, ${c.nombre}. Confirmo que recibí tu pago. ✅\n\n*CONSTANCIA DE PAGO N.º ${String(p.n).padStart(4, '0')}*\nInmueble: ${nUni(uni(c.unidad))}\nFecha: ${fNum(p.fecha)}\nMedio de pago: ${p.metodo}${p.nota ? '\nNota: ' + p.nota : ''}\n\n*Pagaste*\n${p.detalle.map(linea).join('\n')}\n*Total pagado: ${S_(suma(p.detalle.map(d => d.monto)))}*\n\n`
+  return `Hola, ${c.nombre}. ${p.metodo === MGAR ? 'Confirmo que tu garantía se usó para este pago.' : 'Confirmo que recibí tu pago.'} ✅\n\n*CONSTANCIA DE PAGO N.º ${String(p.n).padStart(4, '0')}*\nInmueble: ${nUni(uni(c.unidad))}\nFecha: ${fNum(p.fecha)}\nMedio de pago: ${p.metodo}${p.nota ? '\nNota: ' + p.nota : ''}\n\n*Pagaste*\n${p.detalle.map(linea).join('\n')}\n*Total pagado: ${S_(suma(p.detalle.map(d => d.monto)))}*\n${p.metodo === MGAR ? `Garantía que queda: ${S_(garEnPoder(c))}\n` : ''}\n`
     + (falta.length ? `*Falta por pagar al ${fNum(hoy())}*\n${txtFalta(falta)}\n*Total pendiente: ${S_(suma(falta.map(x => x.saldo)))}*${D.cfg.datosPago ? '\n\n' + D.cfg.datosPago : ''}` : `*No tienes pagos pendientes al ${fNum(hoy())}.* ¡Gracias!`);
 }
 
@@ -302,8 +307,9 @@ function vUnidad() {
       <button class="btn pri" data-act="pagar">Registrar pago</button>
       ${d || cargos(c).length || proximo(c).xs.length ? `<button class="btn" data-act="cobrar">${d ? 'Enviar detalle de la deuda' : 'Enviar detalle de pagos'}</button>` : ''}
       ${c.serv.luz || D.servicios.some(s => s.contrato === c.id && s.luz) ? `<button class="btn" data-act="luz" data-id="${esc(c.id)}">Historial de luz (kWh)</button>` : ''}
+      <button class="btn" data-act="garantia">${c.garantia ? c.garDevuelta ? 'Garantía (devuelta)' : `Garantía: tienes ${S_(garEnPoder(c))}` : 'Agregar garantía'}</button>
       <details><summary>Datos del contrato</summary>
-      ${[['Alquiler actual', S_(renta(c, mesHoy()))], ['Fecha de pago', `El ${+c.inicio.slice(8)} de cada mes`], ['Teléfono', c.tel], ['DNI', c.dni], ['Ingreso', fNum(c.inicio)], ['Garantía', c.garantia ? S_(c.garantia) + (c.garDevuelta ? ' (devuelta)' : '') : ''], ['Servicios que paga', soloAlq(c.unidad) ? 'Solo alquiler' : SERV.filter(s => c.serv[s]).map(s => CONC[s]).join(', ') || 'Ninguno'], ['Nota', c.nota]].filter(x => x[1]).map(([a, b]) => `<div class="dato"><span>${a}</span><b>${esc(b)}</b></div>`).join('')}</details></div>
+      ${[['Alquiler actual', S_(renta(c, mesHoy()))], ['Fecha de pago', `El ${+c.inicio.slice(8)} de cada mes`], ['Teléfono', c.tel], ['DNI', c.dni], ['Ingreso', fNum(c.inicio)], ['Garantía', c.garantia ? S_(c.garantia) + (c.garDevuelta ? ' (devuelta)' : garUsada(c) ? ` (quedan ${S_(garEnPoder(c))})` : '') : ''], ['Servicios que paga', soloAlq(c.unidad) ? 'Solo alquiler' : SERV.filter(s => c.serv[s]).map(s => CONC[s]).join(', ') || 'Ninguno'], ['Nota', c.nota]].filter(x => x[1]).map(([a, b]) => `<div class="dato"><span>${a}</span><b>${esc(b)}</b></div>`).join('')}</details></div>
       <h2 class="sec">Meses</h2>${abiertos.map(bloque).join('') || '<p class="vacio">Todavía no hay cobros.</p>'}
       ${meses.length > 3 ? `<details><summary>Ver meses anteriores (${meses.length - 3})</summary>${meses.slice(3).map(bloque).join('')}</details>` : ''}`;
     if (c.hasta) h += `<button class="btn" data-act="editar-con">Registrar nuevo inquilino</button>`;
@@ -342,7 +348,7 @@ function vResumen() {
   return `<h1>Resumen</h1><div class="mes"><button data-act="anio" data-n="-1" aria-label="Año anterior">‹</button><b>${y}</b><button data-act="anio" data-n="1" aria-label="Año siguiente">›</button></div>
     <div class="tiles"><div class="tile"><span>Alquiler cobrado</span><b>${S_(tot.a)}</b></div><div class="tile"><span>Falta cobrar en total</span><b>${S_(suma(D.contratos.map(deuda)))}</b></div></div>
     <div class="card"><table class="t"><tr><th>Mes</th><th>Alquiler</th><th>Servicios</th><th>Total cobrado</th></tr>${filas.map(f => tr(May(f.n).slice(0, 3), f)).join('')}${tr('Total', tot, 'tot')}</table>
-    <p class="ayuda">En soles sin céntimos, según la fecha en que se pagó. No incluye garantías, porque se devuelven.</p></div>
+    <p class="ayuda">En soles sin céntimos, según la fecha en que se pagó. No incluye las garantías recibidas, porque se devuelven; sí los pagos hechos con ellas.</p></div>
     ${cuadre()}
     <h2 class="sec">Por inmueble en ${y}</h2><div class="card">${D.unidades.map(u => { const ids = contratosDe(u.id).map(c => c.id); return `<div class="dato"><span>${esc(nUni(u))}</span><b>${S_(suma(det.filter(d => ids.includes(d.c) && d.conc === 'alq').map(d => d.monto)))}</b></div>`; }).join('')}<p class="ayuda">Solo alquiler cobrado.</p></div>
     <button class="btn" data-act="csv">Exportar pagos a Excel (CSV)</button>`;
@@ -415,6 +421,7 @@ function guardarContrato() {
     const fuera = D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle).find(d => d.conc === 'alq' && (d.ym < desde || hasta && d.ym > hasta));
     if (fuera) return error(`Ya hay un pago de alquiler de ${nMes(fuera.ym)}. Ese mes debe quedar dentro del contrato.`);
     const gp = pagadoEn(c.id, c.desde, 'gar'); if (gp && gp > (desde === c.desde ? garCargo({garCobra, inicio, desde, garantia: gar}) : 0)) return error(`Ya pagó ${S_(gp)} de garantía. No puede quedar menor ni cambiar el mes de ingreso.`);
+    if (garSaldo({...c, inicio, desde, garantia: gar, garCobra}) < 0) return error(`Ya se usaron ${S_(garUsada(c))} de la garantía. No puede quedar menor.`);
     if (alq !== renta(c, mesHoy()) && !YM.test(rige)) return error('Elige desde qué mes rige el nuevo monto.');
   }
   const x = c || {id: uid(), unidad: S.uni, creado: Date.now(), tarifas: [{desde, monto: alq}], ajustes: {}};
@@ -453,20 +460,26 @@ function guardarCargo() {
 }
 
 /* ----- Pago ----- */
-function hPago(lim) {
-  const c = con(S.con), antes = F.pago ? leerPago() : null;
-  const base = c.desde > mesHoy() ? c.desde : mesHoy(); lim = lim || base; F = {pago: true, lim, cs: pendientes(c, lim)};
-  const v = {fecha: hoy(), metodo: METODOS[0], nota: '', ...antes};
-  hoja('Registrar pago', `<p class="ayuda">Marca lo que pagó ${esc(c.nombre)}. Si pagó solo una parte, cambia el monto.</p>
-    ${F.cs.map((x, i) => { const a = antes?.lin[x.ym + '|' + x.conc]; const on = a ? a.on : x.ym <= base || !!antes; return `<div class="linea"><input type="checkbox" id="p-c${i}" data-calc="pago" ${on ? 'checked' : ''}><label for="p-c${i}">${CONC[x.conc]}<small>${May(nMes(x.ym))}, debe ${S_(x.saldo)}</small></label><input id="p-m${i}" data-calc="pago" aria-label="Monto de ${CONC[x.conc]} de ${nMes(x.ym)}" value="${esc(a ? a.m : x.saldo.toFixed(2))}" ${DIN}></div>`; }).join('') || '<p class="vacio">No debe nada hasta hoy.</p>'}
+function hPago(lim, usar = F.usar) {
+  const c = con(S.con), antes = F.pago ? leerPago() : null, disp = garEnPoder(c);
+  const base = c.desde > mesHoy() ? c.desde : mesHoy(); lim = lim || base; F = {pago: true, lim, usar, disp, cs: pendientes(c, lim).filter(x => !usar || x.conc !== 'gar')};
+  const v = {fecha: hoy(), metodo: usar ? MGAR : METODOS[0], nota: '', ...antes};
+  let resto = disp;   // al usar la garantía se propone cubrir el alquiler hasta donde alcance
+  const lin = F.cs.map(x => {
+    const a = antes?.lin[x.ym + '|' + x.conc]; if (!usar) return a || {on: x.ym <= base || !!antes, m: x.saldo.toFixed(2)};
+    const m = Math.min(x.saldo, resto), l = a || {on: m > 0 && x.conc === 'alq' && (x.ym <= base || !!antes), m: (m || x.saldo).toFixed(2)}; if (l.on) resto = Math.max(0, r2(resto - (leer(l.m) || 0))); return l;
+  });
+  hoja(usar ? 'Usar la garantía' : 'Registrar pago', `<p class="ayuda">${usar ? `Marca lo que se paga con la garantía de ${esc(c.nombre)}. Tienes ${S_(disp)}.` : `Marca lo que pagó ${esc(c.nombre)}. Si pagó solo una parte, cambia el monto.`}</p>
+    ${F.cs.map((x, i) => { const {on, m} = lin[i]; return `<div class="linea"><input type="checkbox" id="p-c${i}" data-calc="pago" ${on ? 'checked' : ''}><label for="p-c${i}">${CONC[x.conc]}<small>${May(nMes(x.ym))}, debe ${S_(x.saldo)}</small></label><input id="p-m${i}" data-calc="pago" aria-label="Monto de ${CONC[x.conc]} de ${nMes(x.ym)}" value="${esc(m)}" ${DIN}></div>`; }).join('') || '<p class="vacio">No debe nada hasta hoy.</p>'}
     ${!c.hasta || masMes(lim, 1) <= c.hasta ? `<button class="link" data-act="adelanto">Agregar ${nMes(masMes(lim, 1))} (adelanto)</button>` : ''}
-    <div class="total"><span>Total</span><span id="p-tot"></span></div>
-    <div class="dos">${campo('p-fecha', 'Fecha de pago', v.fecha, `type="date" max="${hoy()}"`)}<label class="campo"><span>Medio de pago</span><select id="p-met">${METODOS.map(m => `<option ${m === v.metodo ? 'selected' : ''}>${m}</option>`).join('')}</select></label></div>
+    <div class="total"><span>Total</span><span id="p-tot"></span></div><p class="ayuda" id="p-gar"></p>
+    <div class="dos">${campo('p-fecha', 'Fecha de pago', v.fecha, `type="date" max="${hoy()}"`)}<label class="campo"><span>Medio de pago</span><select id="p-met" data-calc="pago">${(usar ? [MGAR] : disp > 0 ? [...METODOS, MGAR] : METODOS).map(m => `<option ${m === v.metodo ? 'selected' : ''}>${m}</option>`).join('')}</select></label></div>
     ${campo('p-nota', 'Nota (opcional)', v.nota, 'maxlength="120" placeholder="N.º de operación"')}${pie}<button class="btn pri" data-act="guardar-pago-inq">Guardar pago</button>`);
   calcPago();
 }
 const leerPago = () => ({fecha: val('p-fecha'), metodo: val('p-met'), nota: val('p-nota'), lin: Object.fromEntries(F.cs.map((x, i) => [x.ym + '|' + x.conc, {on: $('#p-c' + i).checked, m: val('p-m' + i)}]))});
-function calcPago() { F.cs.forEach((x, i) => { $('#p-m' + i).disabled = !$('#p-c' + i).checked; }); $('#p-tot').textContent = S_(suma(F.cs.map((x, i) => $('#p-c' + i).checked ? leer(val('p-m' + i)) || 0 : 0))); }
+function calcPago() { F.cs.forEach((x, i) => { $('#p-m' + i).disabled = !$('#p-c' + i).checked; }); const t = suma(F.cs.map((x, i) => $('#p-c' + i).checked ? leer(val('p-m' + i)) || 0 : 0)), q = r2(F.disp - t); $('#p-tot').textContent = S_(t);
+  $('#p-gar').textContent = val('p-met') !== MGAR ? '' : q < 0 ? `La garantía no alcanza: faltan ${S_(-q)}.` : `Quedarán ${S_(q)} de garantía.`; }
 function guardarPago() {
   const v = leerPago(), detalle = [];
   for (const x of F.cs) {
@@ -476,9 +489,61 @@ function guardarPago() {
     detalle.push({ym: x.ym, conc: x.conc, monto: m});
   }
   if (!detalle.length) return error('Marca al menos un concepto.');
+  if (v.metodo === MGAR) {
+    if (detalle.some(d => d.conc === 'gar')) return error('La garantía no se puede pagar con la misma garantía. Desmárcala.');
+    const t = suma(detalle.map(d => d.monto)); if (t > garEnPoder(con(S.con))) return error(`Solo tienes ${S_(garEnPoder(con(S.con)))} de garantía. Baja el monto y registra el resto como otro pago.`);
+  }
   if (!v.fecha || v.fecha > hoy()) return error('La fecha de pago no puede ser futura.');
   const p = {id: uid(), n: D.cfg.sig++, contrato: S.con, fecha: v.fecha, metodo: v.metodo, nota: v.nota, detalle};
   D.pagos.push(p); F = {}; cerrar(); guardar('Pago guardado').then(() => D.pagos.some(x => x.id === p.id) && hMensaje('Constancia de pago', txtPago(p), con(p.contrato).tel, p.id));
+}
+/* ----- Garantía ----- */
+function hGarantia() {
+  const c = con(S.con); if (!c.garantia) return hGarMonto();
+  const usada = garUsada(c), rep = garRepuesta(c), falta = r2(usada - rep), porPagar = c.garCobra && alIngreso(c) ? Math.max(0, r2(garCargo(c) - garRecibida(c))) : 0;
+  const movs = [...D.pagos.filter(p => p.contrato === c.id && p.metodo === MGAR).map(p => ({f: p.fecha, t: 'Se usó para ' + lista([...new Set(p.detalle.map(d => `${CONC[d.conc].toLowerCase()} de ${nMes(d.ym)}`))]), m: -suma(p.detalle.map(d => d.monto)), a: `data-act="pago" data-id="${esc(p.id)}"`})),
+    ...(c.garRep || []).map(m => ({f: m.fecha, t: `Repuso (${m.metodo})`, m: m.monto, a: `data-act="borrar-repo" data-id="${esc(m.id)}"`}))].sort((a, b) => b.f.localeCompare(a.f));
+  const dato = (a, b) => `<div class="dato"><span>${a}</span><b>${S_(b)}</b></div>`;
+  hoja('Garantía', `<p class="ayuda lineas"><b>${esc(c.nombre)}</b>\n${esc(nUni(uni(c.unidad)))}</p>
+    <div class="card"><span class="ayuda">${c.garDevuelta ? 'Ya fue devuelta o descontada' : 'Tienes en tu poder'}</span><div class="deuda">${S_(garEnPoder(c))}</div>${dato('Monto acordado', c.garantia)}${porPagar ? dato('Le falta pagar', porPagar) : ''}${usada ? dato('Usada para pagos', usada) : ''}${rep ? dato('Repuesta', rep) : ''}${falta ? dato('Falta reponer', falta) : ''}</div>
+    ${falta ? '<p class="ayuda">Lo que falta reponer no se suma a su deuda ni sale en los reportes.</p>' : ''}
+    ${garEnPoder(c) > 0 ? '<button class="btn pri" data-act="usar-gar">Usar para pagar el alquiler</button>' : ''}${falta && !c.garDevuelta ? '<button class="btn" data-act="reponer">Registrar reposición</button>' : ''}<button class="btn" data-act="gar-monto">Cambiar el monto acordado</button>
+    ${movs.length ? `<h2 class="sec">Movimientos</h2><div class="card">${movs.map(x => `<button class="fila" ${x.a}><div>${esc(x.t)}<small>${fNum(x.f)}</small></div><b>${x.m < 0 ? '−' : '+'} ${S_(Math.abs(x.m))}</b></button>`).join('')}</div><p class="ayuda">Toca un movimiento para verlo o eliminarlo.</p>` : ''}`);
+}
+function hGarMonto() {
+  const c = con(S.con);
+  hoja('Monto de la garantía', `<p class="ayuda">${c.garCobra && alIngreso(c) ? 'Si lo subes, la diferencia se agrega a su deuda, en el mes de su ingreso.' : 'Escribe el monto que te entregó.'} Para pagar el alquiler con la garantía no cambies este monto: usa el botón «Usar para pagar el alquiler».</p>${campo('g-gar', 'Monto acordado (S/)', c.garantia ? c.garantia.toFixed(2) : '', DIN)}${pie}<button class="btn pri" data-act="guardar-gar">Guardar</button>`);
+}
+function guardarGar() {
+  const c = con(S.con), m = leer(val('g-gar')); if (!(m >= 0)) return error('Escribe un monto válido.');
+  const n = {...c, garantia: m}, gp = pagadoEn(c.id, c.desde, 'gar');
+  if (gp > garCargo(n)) return error(`Ya pagó ${S_(gp)} de garantía. El monto acordado no puede ser menor.`);
+  if (garSaldo(n) < 0) return error(`Ya se usaron ${S_(garUsada(c))} de la garantía. El monto no puede ser menor.`);
+  c.garantia = m; cerrar(); guardar('Garantía actualizada').then(() => con(S.con)?.garantia && hGarantia());
+}
+function hReponer() {
+  const c = con(S.con), falta = r2(garUsada(c) - garRepuesta(c));
+  hoja('Reponer garantía', `<p class="ayuda">Dinero que ${esc(c.nombre)} entrega para completar otra vez su garantía. Faltan ${S_(falta)}.</p>${campo('g-rep', 'Monto (S/)', falta.toFixed(2), DIN)}
+    <div class="dos">${campo('g-fecha', 'Fecha', hoy(), `type="date" max="${hoy()}"`)}<label class="campo"><span>Medio de pago</span><select id="g-met">${METODOS.map(m => `<option>${m}</option>`).join('')}</select></label></div>${pie}<button class="btn pri" data-act="guardar-repo">Guardar reposición</button>`);
+}
+function guardarRepo() {
+  const c = con(S.con), m = leer(val('g-rep')), fecha = val('g-fecha'), falta = r2(garUsada(c) - garRepuesta(c));
+  if (!(m > 0)) return error('Escribe el monto que repuso.');
+  if (m > falta) return error(`Solo falta reponer ${S_(falta)}.`);
+  if (!FECHA.test(fecha) || fecha > hoy()) return error('La fecha no puede ser futura.');
+  c.garRep = [...(c.garRep || []), {id: uid(), fecha, monto: m, metodo: val('g-met')}]; cerrar(); guardar('Reposición guardada').then(hGarantia);
+}
+function borrarRepo(id) {
+  const c = con(S.con), m = c.garRep.find(m => m.id === id);
+  if (r2(garSaldo(c) - m.monto) < 0) return toast('Ese dinero ya se usó. Elimina primero el pago hecho con la garantía.');
+  confirmar('Eliminar reposición', `Se eliminará la reposición de ${S_(m.monto)} del ${fNum(m.fecha)}. No se puede deshacer.`, 'Eliminar', () => { c.garRep = c.garRep.filter(x => x !== m); guardar('Reposición eliminada'); });
+}
+/* No se puede eliminar un pago si la garantía quedaría en negativo o con más dinero del recibido. */
+function borrarPago() {
+  const p = D.pagos.find(p => p.id === F.pagoId), c = con(p.contrato), t = suma(p.detalle.map(d => d.monto)), g = suma(p.detalle.filter(d => d.conc === 'gar').map(d => d.monto));
+  if (g && r2(garSaldo(c) - g) < 0) return toast('Esa garantía ya se usó. Elimina primero el pago hecho con ella.');
+  if (p.metodo === MGAR && r2(garUsada(c) - t) < garRepuesta(c)) return toast('Esa garantía ya se repuso. Elimina primero la reposición.');
+  confirmar('Eliminar pago', `Se eliminará el pago de ${S_(t)} del ${fNum(p.fecha)} y volverá a figurar como deuda.${p.metodo === MGAR ? ' El dinero vuelve a la garantía.' : ''} No se puede deshacer.`, 'Eliminar', () => { D.pagos = D.pagos.filter(x => x !== p); guardar('Pago eliminado'); });
 }
 function hMensaje(tit, txt, tel, pago) {
   F = {txt, pagoId: pago};
@@ -561,7 +626,7 @@ function valida(x) {
   try {
     const f = v => Number.isFinite(v), us = new Set(x.unidades.map(u => u.id)), cs = new Set(x.contratos.map(c => c.id));
     return x.app === 'alquiler-servicios' && us.size > 0 && x.unidades.every(u => typeof u.nombre === 'string' && Number.isInteger(u.piso)) && Number.isInteger(x.cfg.sig)
-      && x.contratos.every(c => us.has(c.unidad) && YM.test(c.desde) && (!c.hasta || YM.test(c.hasta)) && (!c.inicio || FECHA.test(c.inicio)) && (!c.salida || FECHA.test(c.salida)) && (x.v >= 2 ? !!c.inicio && !c.hasta === !c.salida : Number.isInteger(c.dia)) && c.serv && c.ajustes && c.tarifas.length && c.tarifas.every(t => f(t.monto) && YM.test(t.desde)))
+      && x.contratos.every(c => us.has(c.unidad) && YM.test(c.desde) && (!c.hasta || YM.test(c.hasta)) && (!c.inicio || FECHA.test(c.inicio)) && (!c.salida || FECHA.test(c.salida)) && (x.v >= 2 ? !!c.inicio && !c.hasta === !c.salida : Number.isInteger(c.dia)) && (!c.garRep || c.garRep.every(m => f(m.monto) && FECHA.test(m.fecha))) && c.serv && c.ajustes && c.tarifas.length && c.tarifas.every(t => f(t.monto) && YM.test(t.desde)))
       && (x.v >= 3 ? new Set(x.servicios.map(s => s.contrato + s.ym)).size === x.servicios.length && x.servicios.every(s => cs.has(s.contrato) && YM.test(s.ym) && [s.agua, s.gas].every(v => v === null || f(v)) && (s.luz === null || f(s.luz.monto) && ['ant', 'act', 'kwh', 'precio'].every(k => s.luz[k] === null || f(s.luz[k])) && (s.luz.act === null || f(s.luz.ant) && f(s.luz.kwh) && f(s.luz.precio)))) : x.recibos.every(r => SERV.includes(r.serv) && YM.test(r.ym) && f(r.total) && r.partes.every(p => us.has(p.unidad) && f(p.monto) && (!p.contrato || cs.has(p.contrato)))))
       && x.pagos.every(p => cs.has(p.contrato) && Number.isInteger(p.n) && /^\d{4}-\d\d-\d\d$/.test(p.fecha) && p.detalle.every(d => CONC[d.conc] && YM.test(d.ym) && f(d.monto)));
   } catch (e) { return false; }
@@ -592,7 +657,8 @@ const ACT = {
   cargo: d => hCargo(d.ym, d.c), monto: d => hMonto(d.ym, d.c), 'guardar-cargo': guardarCargo,
   pagar: () => { F = {}; hPago(); }, adelanto: () => hPago(masMes(F.lim, 1)), 'guardar-pago-inq': guardarPago,
   pago: d => { const p = D.pagos.find(p => p.id === d.id); hMensaje('Constancia de pago', txtPago(p), con(p.contrato).tel, p.id); },
-  'borrar-pago': () => { const p = D.pagos.find(p => p.id === F.pagoId); confirmar('Eliminar pago', `Se eliminará el pago de ${S_(suma(p.detalle.map(d => d.monto)))} del ${fNum(p.fecha)} y volverá a figurar como deuda. No se puede deshacer.`, 'Eliminar', () => { D.pagos = D.pagos.filter(x => x !== p); guardar('Pago eliminado'); }); },
+  'borrar-pago': borrarPago, garantia: hGarantia, 'usar-gar': () => { F = {}; hPago(undefined, true); }, 'gar-monto': hGarMonto, 'guardar-gar': guardarGar,
+  reponer: hReponer, 'guardar-repo': guardarRepo, 'borrar-repo': d => borrarRepo(d.id),
   cobrar: hCuenta, 'img-enviar': enviarImg, 'img-guardar': () => bajar(F.nombre, 'image/jpeg', F.blob),
   'enviar-copia': enviarCopia, aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
   reporte: d => enviarReporte(d.id || S.con, d.ym), rep: d => hReporte(d.id, d.ym), 'guardar-rep': guardarReporte, luz: d => hLuz(d.id),
