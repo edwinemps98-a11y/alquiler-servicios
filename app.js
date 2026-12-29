@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.5.5';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.5.6';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -589,9 +589,9 @@ function borrarPago() {
   confirmar('Eliminar pago', `Se eliminará el pago de ${S_(t)} del ${fNum(p.fecha)} y volverá a figurar como deuda.${p.metodo === MGAR ? ' El dinero vuelve a la garantía.' : ''} No se puede deshacer.`, 'Eliminar', () => { D.pagos = D.pagos.filter(x => x !== p); guardar('Pago eliminado'); });
 }
 async function hConstancia(p) {
-  const c = con(p.contrato), txt = txtPago(p), esta = F = {txt, pagoId: p.id}; let f = null;
+  const c = con(p.contrato), txt = txtPago(p), esta = F = {pagoId: p.id}; let f = null;
   hoja('Constancia de pago', `<div class="const">${esc(txt).replace(/\*([^*\n]+)\*/g, '<b>$1</b>')}</div><div id="k-img"><button class="btn pri" disabled>Creando la imagen…</button></div>
-    <button class="btn" data-act="copiar">Copiar texto</button><button class="btn peligro" data-act="borrar-pago">Eliminar pago</button>`);
+    <button class="btn peligro" data-act="borrar-pago">Eliminar pago</button>`);
   try { f = await crearCuenta(c, {pago: p}); } catch (e) { toast('No se pudo crear la imagen. Puedes enviar solo el texto.'); }
   if (F !== esta || !$('#k-img')) return;   // ya se cerró o se abrió otra cosa
   if (f) Object.assign(F, f, {corto: txt});
@@ -712,7 +712,6 @@ const ACT = {
   'enviar-copia': enviarCopia, aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
   reporte: d => enviarReporte(d.id || S.con, d.ym), rep: d => hReporte(d.id, d.ym), 'guardar-rep': guardarReporte, luz: d => hLuz(d.id),
   'borrar-ejemplo': () => confirmar('Borrar datos de ejemplo', 'Se borrarán todos los inquilinos, reportes y pagos de este equipo para que empieces con los tuyos. No se puede deshacer.', 'Borrar todo', () => { D = NUEVO(); S.v = 'inicio'; S.con = ''; guardar('Listo para registrar tus datos'); }),
-  copiar: () => NAT ? NAT.copiar(F.txt) : navigator.clipboard.writeText(F.txt).then(() => toast('Texto copiado'), () => toast('No se pudo copiar. Mantén presionado el texto para copiarlo.')),
   cerrar, confirmar: () => { const f = alConfirmar; cerrar(); f && f(); },
   respaldo, restaurar: () => $('#f-restaurar').click(), csv,
   'guardar-pago': () => { D.cfg.datosPago = val('a-pago'); guardar('Datos guardados'); },
