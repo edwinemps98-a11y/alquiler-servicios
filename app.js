@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.5.4';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.5.5';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -302,10 +302,10 @@ async function enviarImg() {
   if (NAT) { if (!(await aNativo(F.nombre, 'image/jpeg', F.blob) && NAT.compartir(F.corto))) toast('No se pudo compartir la imagen.'); return; }
   try { await navigator.share({files: [F.arch], text: F.corto}); } catch (e) { if (e.name !== 'AbortError') toast('No se pudo compartir. Usa Guardar imagen.'); }
 }
-/* Texto que acompaña a la imagen de la constancia. El reparto y lo que falta van en la imagen. */
+/* Texto que acompaña a la imagen de la constancia. El reparto y el detalle de lo que falta van en la imagen; aquí va solo el total que debe hoy. */
 function txtPago(p) {
-  const c = con(p.contrato);
-  return `Hola, ${c.nombre}. ${p.metodo === MGAR ? 'Confirmo que tu garantía se usó para este pago.' : 'Confirmo que recibí tu pago.'} ✅\n\n*CONSTANCIA DE PAGO N.º ${z4(p.n)}*\nInmueble: ${nUni(uni(c.unidad))}\nFecha: ${fNum(p.fecha)}\nMedio de pago: ${p.metodo}${p.nota ? '\nNota: ' + p.nota : ''}\n*Total pagado: ${S_(suma(p.detalle.map(d => d.monto)))}*${p.metodo === MGAR ? `\nGarantía que queda: ${S_(garEnPoder(c))}` : ''}`;
+  const c = con(p.contrato), debe = deuda(c);
+  return `Hola, ${c.nombre}. ${p.metodo === MGAR ? 'Confirmo que tu garantía se usó para este pago.' : 'Confirmo que recibí tu pago.'} ✅\n\n*CONSTANCIA DE PAGO N.º ${z4(p.n)}*\nInmueble: ${nUni(uni(c.unidad))}\nFecha: ${fNum(p.fecha)}\nMedio de pago: ${p.metodo}${p.nota ? '\nNota: ' + p.nota : ''}\n*Total pagado: ${S_(suma(p.detalle.map(d => d.monto)))}*\n*${debe > 0 ? `Falta por pagar al ${fNum(hoy())}: ${S_(debe)}` : 'Estás al día: no debes nada.'}*${p.metodo === MGAR ? `\nGarantía que queda: ${S_(garEnPoder(c))}` : ''}`;
 }
 
 function vUnidad() {
