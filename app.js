@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.5.6';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.6.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -308,12 +308,25 @@ function txtPago(p) {
   return `Hola, ${c.nombre}. ${p.metodo === MGAR ? 'Confirmo que tu garantía se usó para este pago.' : 'Confirmo que recibí tu pago.'} ✅\n\n*CONSTANCIA DE PAGO N.º ${z4(p.n)}*\nInmueble: ${nUni(uni(c.unidad))}\nFecha: ${fNum(p.fecha)}\nMedio de pago: ${p.metodo}${p.nota ? '\nNota: ' + p.nota : ''}\n*Total pagado: ${S_(suma(p.detalle.map(d => d.monto)))}*\n*${debe > 0 ? `Falta por pagar al ${fNum(hoy())}: ${S_(debe)}` : 'Estás al día: no debes nada.'}*${p.metodo === MGAR ? `\nGarantía que queda: ${S_(garEnPoder(c))}` : ''}`;
 }
 
+/* Pagos de un inquilino, del más reciente al más antiguo. */
+const historial = c => D.pagos.filter(p => p.contrato === c.id).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.n - a.n);
+const totPago = p => suma(p.detalle.map(d => d.monto));
+function filaPago(p) {
+  const de = [...new Set(p.detalle.map(d => d.ym))].sort().map(ym => `${May(nMes(ym))}: ${lista(ORD.filter(k => p.detalle.some(d => d.ym === ym && d.conc === k)).map(k => k === 'gas' ? 'gas' : CONC[k].toLowerCase()))}`);
+  return `<button class="fila" data-act="pago" data-id="${esc(p.id)}"><div>${fNum(p.fecha)} (${esc(p.metodo)})${de.map(t => `<small>${t}</small>`).join('')}</div><b>${S_(totPago(p))}</b></button>`;
+}
+function hPagos() {
+  const c = con(S.con), ps = historial(c), anios = [...new Set(ps.map(p => p.fecha.slice(0, 4)))];
+  hoja('Historial de pagos', `<p class="ayuda">${esc(c.nombre)}. Toca un pago para ver su constancia, volver a enviarla o eliminarlo.</p>
+    ${anios.map(a => { const xs = ps.filter(p => p.fecha.startsWith(a)); return `<div class="card"><h3>${a}</h3>${xs.map(filaPago).join('')}<div class="tmes"><div class="total"><span>Total pagado en ${a}</span><span>${S_(suma(xs.map(totPago)))}</span></div></div></div>`; }).join('')}`);
+}
+
 function vUnidad() {
   const u = uni(S.uni), c = S.con ? con(S.con) : null, otros = contratosDe(u.id).filter(x => x !== c);
   let h = `<button class="link" data-act="nav" data-v="inicio">‹ Inicio</button><h1>${esc(nUni(u))}</h1>`;
   if (!c) h += `<p class="vacio">Este inmueble no tiene inquilino.</p><button class="btn pri" data-act="editar-con">Registrar inquilino</button>`;
   else {
-    const cs = cargos(c, D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle.map(d => d.ym)).concat(mesHoy()).sort().pop()), d = deuda(c), ps = D.pagos.filter(p => p.contrato === c.id).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.n - a.n);
+    const cs = cargos(c, D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle.map(d => d.ym)).concat(mesHoy()).sort().pop()), d = deuda(c), ps = historial(c);
     const meses = [...new Set(cs.map(x => x.ym))].reverse(), abiertos = meses.slice(0, 3);
     const fPago = x => ps.filter(p => p.detalle.some(d => d.ym === x.ym && d.conc === x.conc)).map(p => p.fecha).sort().pop();
     const fila = x => `<button class="fila" data-act="cargo" data-ym="${esc(x.ym)}" data-c="${esc(x.conc)}">${ic(x.conc)}<div>${CONC[x.conc]}${x.conc === 'luz' && reg(c, x.ym)?.luz?.kwh != null ? `<small>${nk(reg(c, x.ym).luz.kwh)} kWh</small>` : ''}${x.demas ? `<small>Pagó ${S_(x.demas)} de más</small>` : x.pagado && x.saldo ? `<small>Pagó ${S_(x.pagado)}, falta ${S_(x.saldo)}</small>` : x.pagado ? `<small>Pagado el ${fNum(fPago(x))}</small>` : ''}</div><div class="der"><b>${S_(x.monto)}</b><br><span class="est ${estCargo(x)}">${ESTN[estCargo(x)]}</span></div></button>`;
@@ -326,7 +339,9 @@ function vUnidad() {
       ${d || cargos(c).length || proximo(c).xs.length ? `<button class="btn" data-act="cobrar">${d ? 'Enviar detalle de la deuda' : 'Enviar detalle de pagos'}</button>` : ''}
       <button class="btn" data-act="garantia">${c.garantia ? c.garDevuelta ? 'Garantía (devuelta)' : `Garantía: tienes ${S_(garEnPoder(c))}` : 'Agregar garantía'}</button>
       <details><summary>Datos del contrato</summary>
-      ${[['Alquiler actual', S_(renta(c, mesHoy()))], ['Fecha de pago', `El ${+c.inicio.slice(8)} de cada mes`], ['Teléfono', c.tel], ['DNI', c.dni], ['Ingreso', fNum(c.inicio)], ['Garantía', c.garantia ? S_(c.garantia) + (c.garDevuelta ? ' (devuelta)' : garUsada(c) ? ` (quedan ${S_(garEnPoder(c))})` : '') : ''], ['Servicios que paga', soloAlq(c.unidad) ? 'Solo alquiler' : SERV.filter(s => c.serv[s]).map(s => CONC[s]).join(', ') || 'Ninguno'], ['Nota', c.nota]].filter(x => x[1]).map(([a, b]) => `<div class="dato"><span>${a}</span><b>${esc(b)}</b></div>`).join('')}</details></div>
+      ${[['Alquiler actual', S_(renta(c, mesHoy()))], ['Fecha de pago', `El ${+c.inicio.slice(8)} de cada mes`], ['Teléfono', c.tel], ['DNI', c.dni], ['Ingreso', fNum(c.inicio)], ['Garantía', c.garantia ? S_(c.garantia) + (c.garDevuelta ? ' (devuelta)' : garUsada(c) ? ` (quedan ${S_(garEnPoder(c))})` : '') : ''], ['Servicios que paga', soloAlq(c.unidad) ? 'Solo alquiler' : SERV.filter(s => c.serv[s]).map(s => CONC[s]).join(', ') || 'Ninguno'], ['Nota', c.nota]].filter(x => x[1]).map(([a, b]) => `<div class="dato"><span>${a}</span><b>${esc(b)}</b></div>`).join('')}</details>
+      <details data-desp="pagos-${esc(c.id)}" ${S.abiertos.has('pagos-' + c.id) ? 'open' : ''}><summary>Historial de pagos</summary>
+      ${ps.slice(0, 5).map(filaPago).join('') || '<p class="vacio">Todavía no hay pagos.</p>'}${ps.length > 5 ? `<button class="btn" data-act="pagos">Ver todos los pagos (${ps.length})</button>` : ''}</details></div>
       <h2 class="sec">Meses</h2>${abiertos.map(bloque).join('') || '<p class="vacio">Todavía no hay cobros.</p>'}
       ${meses.length > 3 ? `<details><summary>Ver meses anteriores (${meses.length - 3})</summary>${meses.slice(3).map(bloque).join('')}</details>` : ''}`;
     if (c.hasta) h += `<button class="btn" data-act="editar-con">Registrar nuevo inquilino</button>`;
@@ -705,7 +720,7 @@ const ACT = {
   'editar-con': d => hContrato(d.id), 'guardar-con': guardarContrato, 'borrar-con': borrarContrato,
   cargo: d => hCargo(d.ym, d.c), monto: d => hMonto(d.ym, d.c), 'guardar-cargo': guardarCargo,
   pagar: () => { F = {}; hPago(); }, adelanto: agregaMes, 'pago-todo': () => { $('#p-monto').value = suma(F.cs.filter(x => x.ym <= F.base).map(x => x.saldo)).toFixed(2); distribuir(); }, 'guardar-pago-inq': guardarPago,
-  pago: d => { const p = D.pagos.find(p => p.id === d.id); hConstancia(p); },
+  pagos: hPagos, pago: d => { const p = D.pagos.find(p => p.id === d.id); hConstancia(p); },
   'borrar-pago': borrarPago, garantia: hGarantia, 'usar-gar': () => { F = {}; hPago(true); }, 'gar-monto': hGarMonto, 'guardar-gar': guardarGar,
   reponer: hReponer, 'guardar-repo': guardarRepo, 'borrar-repo': d => borrarRepo(d.id),
   cobrar: hCuenta, 'img-enviar': enviarImg, 'img-guardar': () => bajar(F.nombre, 'image/jpeg', F.blob),
