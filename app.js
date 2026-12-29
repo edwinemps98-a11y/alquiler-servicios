@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.8.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.9.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -353,7 +353,7 @@ function vUnidad() {
 function vReportes() {
   const cs = D.unidades.flatMap(u => contratosDe(u.id).slice().reverse()).map(c => ({c, m: proximo(c, S.ym), falta: faltaServ(c, S.ym)})).filter(x => x.m.xs.length || x.falta.length);
   const tarjeta = ({c, m, falta}) => {
-    const s = reg(c, S.ym), edita = falta.length || SERV.some(k => montoServ(s, k) !== null), id = `data-id="${esc(c.id)}" data-ym="${S.ym}"`;
+    const s = reg(c, S.ym), edita = falta.length || SERV.some(k => montoServ(s, k) !== null) || conRenta(c, S.ym), id = `data-id="${esc(c.id)}" data-ym="${S.ym}"`;
     return `<details class="card desp" data-desp="${esc(c.id)}" ${S.abiertos.has(c.id) ? 'open' : ''}><summary><span class="quien"><b>${esc(c.nombre)}</b><small>${esc(nUni(uni(c.unidad)))}</small><small>Fecha de pago: ${fNum(vence(c, S.ym))}</small></span><span class="der"><b>${S_(m.monto)}</b><span class="est ${falta.length ? 'pendiente' : 'pagado'}">${falta.length ? 'Por completar' : 'Completo'}</span></span></summary>
       ${ORD.map(k => { const x = m.xs.find(x => x.conc === k), kwh = k === 'luz' ? s?.luz?.kwh : null; return x || falta.includes(k) ? `<div class="dato"><span>${CONC[k]}${kwh != null ? ` (${nk(kwh)} kWh)` : ''}</span>${x ? `<b>${S_(x.monto)}</b>` : '<b class="porag">Falta agregar</b>'}</div>` : ''; }).join('')}
       <div class="tmes"><div class="total"><span>Total del mes</span><span>${S_(m.monto)}</span></div></div>
@@ -628,15 +628,25 @@ async function hConstancia(p) {
 }
 
 /* ----- Reporte del mes: agua y gas a mano, luz por lecturas del medidor ----- */
+const conRenta = (c, ym) => c.desde <= ym && (!c.hasta || ym <= c.hasta);
+/* El contrato con otro alquiler en ese mes. sigue: también vale para los meses siguientes, hasta el próximo cambio ya registrado. */
+function conAlquiler(c, ym, monto, sigue) {
+  const x = {...c, ajustes: {...c.ajustes}, tarifas: c.tarifas.map((t, i) => !i && t.desde > c.desde ? {...t, desde: c.desde} : t)};
+  if (!sigue) { x.ajustes[ym] = monto; return x; }
+  delete x.ajustes[ym]; x.tarifas = [...x.tarifas.filter(t => t.desde !== ym), {desde: ym, monto}].sort((a, b) => a.desde.localeCompare(b.desde)); return x;
+}
 /* Último monto de agua de ese inquilino antes de ese mes: se propone igual en el reporte nuevo. */
 const aguaPrevia = (c, ym) => D.servicios.filter(s => s.contrato === c.id && s.ym < ym && s.agua != null).sort((a, b) => b.ym.localeCompare(a.ym))[0];
 function hReporte(cid, ym) {
   const c = con(cid), s = reg(c, ym), falta = faltaServ(c, ym), pide = k => falta.includes(k) || montoServ(s, k) !== null, l = s?.luz, prev = lecturaPrevia(c, ym);
-  F = {rep: cid, ym, pide: SERV.filter(pide), fijo: suma(cargos(c, ym).filter(x => x.ym === ym && !SERV.includes(x.conc)).map(x => x.monto))};
+  F = {rep: cid, ym, pide: SERV.filter(pide), alq: conRenta(c, ym) ? renta(c, ym) : null, fijo: suma(cargos(c, ym).filter(x => x.ym === ym && x.conc === 'gar').map(x => x.monto))};
+  const mAnt = masMes(ym, -1), igual = F.alq !== null && conRenta(c, mAnt) && renta(c, mAnt) === F.alq;
   const ag = montoServ(s, 'agua') === null ? aguaPrevia(c, ym) : null, ayuda = {agua: ag ? `Es el mismo monto de ${nMes(ag.ym)}. Cámbialo solo si varió.` : '', gas: 'Se escribe a mano cada mes, cuando llega el recibo. Puedes guardar sin el gas y agregarlo después.'};
   const monto = k => pide(k) ? `<div class="card"><h3><span class="tit">${ic(k)}${CONC[k]}</span></h3>${campo('s-' + k, 'Monto (S/)', (montoServ(s, k) ?? (k === 'agua' ? ag?.agua : null))?.toFixed(2), DIN + ' data-calc="reporte"', ayuda[k])}</div>` : '';
-  const no = SERV.filter(k => !pide(k) && !c.serv[k]);
-  hoja('Reporte de ' + nMes(ym), `<p class="ayuda lineas"><b>${esc(c.nombre)}</b>\n${esc(nUni(uni(c.unidad)))}\nServicios ${periodo(c, masMes(ym, -1))}</p>
+  const no = soloAlq(c.unidad) ? [] : SERV.filter(k => !pide(k) && !c.serv[k]);
+  hoja('Reporte de ' + nMes(ym), `<p class="ayuda lineas"><b>${esc(c.nombre)}</b>\n${esc(nUni(uni(c.unidad)))}${F.pide.length ? `\nServicios ${periodo(c, masMes(ym, -1))}` : ''}</p>
+    ${F.alq !== null ? `<div class="card"><h3><span class="tit">${ic('alq')}Alquiler</span></h3>${campo('s-alq', 'Monto (S/)', F.alq.toFixed(2), DIN + ' data-calc="reporte"', igual ? `Es el mismo monto de ${nMes(mAnt)}. Cámbialo solo si varió.` : 'Es el monto registrado para este mes. Cámbialo solo si varió.')}
+      <label class="check" id="s-sigue" hidden><input type="checkbox" id="s-sig" ${ym >= mesHoy() ? 'checked' : ''}>Usar este monto también en los meses siguientes</label></div>` : ''}
     ${monto('agua')}
     ${pide('luz') ? `<div class="card"><h3><span class="tit">${ic('luz')}Luz</span></h3>${l && l.act == null ? `<p class="ayuda">Este mes tiene ${S_(l.monto)}${l.kwh != null ? ` por ${nk(l.kwh)} kWh` : ''}, sin lecturas. Llénalas solo si quieres volver a calcularlo.</p>` : ''}
       <div class="dos">${campo('s-ant', 'Lectura anterior', l ? l.ant : prev?.luz.act, DIN + ' data-calc="reporte"')}${campo('s-act', 'Lectura actual', l?.act, DIN + ' data-calc="reporte"')}</div>
@@ -645,7 +655,7 @@ function hReporte(cid, ym) {
       <div class="calc" id="s-luz" aria-live="polite"></div></div>` : ''}
     ${monto('gas')}
     ${no.length ? `<p class="ayuda">No paga ${nServ(no)}. Puedes cambiarlo en Inicio, al editar al inquilino.</p>` : ''}
-    <div class="dato"><span>Alquiler${cargos(c, ym).some(x => x.ym === ym && x.conc === 'gar') ? ' y garantía' : ''}</span><b>${S_(F.fijo)}</b></div>
+    ${F.fijo ? `<div class="dato"><span>Garantía</span><b>${S_(F.fijo)}</b></div>` : ''}
     <div class="total"><span>Total del mes</span><span id="s-tot"></span></div>${pie}<button class="btn pri" data-act="guardar-rep">Guardar y ver reporte</button>`);
   calcReporte();
 }
@@ -662,7 +672,8 @@ function leerLuz() {
 function calcReporte() {
   const l = F.pide.includes('luz') ? leerLuz() : null, m = k => F.pide.includes(k) ? leer(val('s-' + k)) || 0 : 0;
   if (F.pide.includes('luz')) $('#s-luz').innerHTML = !l ? 'Escribe la lectura actual para calcular el monto.' : l.mal ? esc(l.mal) : l.act == null ? `<b>${S_(l.monto)}</b>` : `<span>${nk(l.act)} − ${nk(l.ant)} = ${nk(l.kwh)} kWh</span><span>${nk(l.kwh)} kWh × ${nPrecio(l.precio)}</span><b>${S_(l.monto)}</b>`;
-  $('#s-tot').textContent = S_(suma([F.fijo, m('agua'), m('gas'), l?.monto || 0]));
+  const alq = F.alq !== null ? leer(val('s-alq')) : 0; if (F.alq !== null) $('#s-sigue').hidden = !(alq >= 0) || alq === F.alq;
+  $('#s-tot').textContent = S_(suma([F.fijo, alq || 0, m('agua'), m('gas'), l?.monto || 0]));
 }
 /* Borra el agua, la luz y el gas de ese mes. El alquiler no es parte del reporte: se calcula solo. */
 function borrarReporte(cid, ym) {
@@ -675,12 +686,20 @@ function guardarReporte() {
   for (const k of ['agua', 'gas']) if (F.pide.includes(k) && val('s-' + k)) { x[k] = leer(val('s-' + k)); if (!(x[k] >= 0)) return error(`Revisa el monto de ${CONC[k].toLowerCase()}.`); }
   if (F.pide.includes('luz')) { x.luz = leerLuz(); if (x.luz?.mal) return error(x.luz.mal); }
   for (const k of SERV) { const p = pagadoEn(c.id, ym, k), n = montoServ(x, k); if (p && n !== montoServ(viejo, k) && (n || 0) < p) return error(`Ya pagó ${S_(p)} de ${CONC[k].toLowerCase()}. El monto no puede ser menor; elimina primero ese pago.`); }
-  if (SERV.every(k => montoServ(x, k) === null) && !viejo) return error('Escribe al menos un servicio.');
+  const alq = F.alq !== null ? leer(val('s-alq')) : null, cambia = F.alq !== null && alq !== F.alq, sigue = cambia && $('#s-sig').checked, solo = !F.pide.length;
+  if (F.alq !== null && !(alq >= 0)) return error('Revisa el monto del alquiler.');
+  if (sigue && !alq) return error('El alquiler no puede quedar en cero para los meses siguientes. Desmarca esa opción si es solo por este mes.');
+  const nuevo = cambia ? conAlquiler(c, ym, alq, sigue) : null;
+  if (nuevo) for (const m of [...new Set(D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle).filter(d => d.conc === 'alq' && d.ym >= ym).map(d => d.ym))].sort()) {
+    const p = pagadoEn(c.id, m, 'alq'); if (renta(nuevo, m) !== renta(c, m) && renta(nuevo, m) < p) return error(`Ya pagó ${S_(p)} de alquiler de ${nMes(m)}. El monto no puede ser menor.${m > ym ? ' Desmarca «Usar este monto también en los meses siguientes» o elimina primero ese pago.' : ' Elimina primero ese pago.'}`);
+  }
+  if (SERV.every(k => montoServ(x, k) === null) && !viejo && !cambia && !solo) return error('Escribe al menos un servicio.');
   const sig = viejo?.luz?.act != null && x.luz?.act !== viejo.luz.act ? D.servicios.filter(s => s.ym > ym && s.luz?.ant === viejo.luz.act && con(s.contrato).unidad === c.unidad).sort((a, b) => a.ym.localeCompare(b.ym))[0] : null;
+  if (nuevo) Object.assign(c, {tarifas: nuevo.tarifas, ajustes: nuevo.ajustes});
   D.servicios = D.servicios.filter(s => s !== viejo); if (SERV.some(k => montoServ(x, k) !== null)) D.servicios.push(x);
   cerrar(); guardar(sig ? '' : 'Reporte guardado').then(() => {
     if (sig) return toast(`Guardado. Revisa ${nMes(sig.ym)}: usa la lectura que cambiaste.`);
-    if (reg(c, ym)) enviarReporte(c.id, ym);
+    if (reg(c, ym) || cambia || solo) enviarReporte(c.id, ym);
   });
 }
 /* ----- Historial de consumo de luz ----- */

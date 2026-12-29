@@ -88,3 +88,4 @@ nav button.on{color:var(--pri);font-weight:800}
 .hist span small{display:block}.hist>i+small{grid-column:1/-1}div.hist{gap:5px 10px;padding:12px 0}div.hist i{height:12px;display:flex;gap:2px;background:#ececf4}div.hist u{height:12px;border-radius:0}div.hist u:last-child{border-radius:0 4px 4px 0}
 .hist u.per{background:var(--pri)}.hist u.bien,.ley .bien::before{background:#2a9d74}.hist u.tarde,.ley .tarde::before{background:#e0a21b}.hist u.debe,.ley .debe::before{background:#a8221b}
 .ley{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13.5px;color:var(--sub)}.ley span::before{content:"";display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.check[hidden]{display:none}
