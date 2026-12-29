@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.3.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.4.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -480,35 +480,62 @@ function guardarCargo() {
 }
 
 /* ----- Pago ----- */
-function hPago(lim, usar = F.usar) {
-  const c = con(S.con), antes = F.pago ? leerPago() : null, disp = garEnPoder(c);
-  const base = c.desde > mesHoy() ? c.desde : mesHoy(); lim = lim || base; F = {pago: true, lim, usar, disp, cs: pendientes(c, lim).filter(x => !usar || x.conc !== 'gar')};
-  const v = {fecha: hoy(), metodo: usar ? MGAR : METODOS[0], nota: '', ...antes};
-  let resto = disp;   // al usar la garantía se propone cubrir el alquiler hasta donde alcance
-  const lin = F.cs.map(x => {
-    const a = antes?.lin[x.ym + '|' + x.conc]; if (!usar) return a || {on: x.ym <= base || !!antes, m: x.saldo.toFixed(2)};
-    const m = Math.min(x.saldo, resto), l = a || {on: m > 0 && x.conc === 'alq' && (x.ym <= base || !!antes), m: (m || x.saldo).toFixed(2)}; if (l.on) resto = Math.max(0, r2(resto - (leer(l.m) || 0))); return l;
-  });
-  hoja(usar ? 'Usar la garantía' : 'Registrar pago', `<p class="ayuda">${usar ? `Marca lo que se paga con la garantía de ${esc(c.nombre)}. Tienes ${S_(disp)}.` : `Marca lo que pagó ${esc(c.nombre)}. Si pagó solo una parte, cambia el monto.`}</p>
-    ${F.cs.map((x, i) => { const {on, m} = lin[i]; return `<div class="linea"><input type="checkbox" id="p-c${i}" data-calc="pago" ${on ? 'checked' : ''}><label for="p-c${i}">${CONC[x.conc]}<small>${May(nMes(x.ym))}, debe ${S_(x.saldo)}</small></label><input id="p-m${i}" data-calc="pago" aria-label="Monto de ${CONC[x.conc]} de ${nMes(x.ym)}" value="${esc(m)}" ${DIN}></div>`; }).join('') || '<p class="vacio">No debe nada hasta hoy.</p>'}
-    ${!c.hasta || masMes(lim, 1) <= c.hasta ? `<button class="link" data-act="adelanto">Agregar ${nMes(masMes(lim, 1))} (adelanto)</button>` : ''}
-    <div class="total"><span>Total</span><span id="p-tot"></span></div><p class="ayuda" id="p-gar"></p>
-    <div class="dos">${campo('p-fecha', 'Fecha de pago', v.fecha, `type="date" max="${hoy()}"`)}<label class="campo"><span>Medio de pago</span><select id="p-met" data-calc="pago">${(usar ? [MGAR] : disp > 0 ? [...METODOS, MGAR] : METODOS).map(m => `<option ${m === v.metodo ? 'selected' : ''}>${m}</option>`).join('')}</select></label></div>
-    ${campo('p-nota', 'Nota (opcional)', v.nota, 'maxlength="120" placeholder="N.º de operación"')}${pie}<button class="btn pri" data-act="guardar-pago-inq">Guardar pago</button>`);
+/* Se escribe el monto recibido y se reparte solo: del mes más antiguo al más nuevo y, en cada mes, en el orden de ORD (alquiler, agua, luz, gas).
+   Lo que sobra pasa a los meses siguientes como adelanto. Debajo se puede corregir a mano. */
+function hPago(usar) {
+  const c = con(S.con), base = c.desde > mesHoy() ? c.desde : mesHoy(), disp = garEnPoder(c);
+  F = {pago: true, usar, disp, base}; mesesPago(base); const debe = suma(F.cs.map(x => x.saldo));
+  hoja(usar ? 'Usar la garantía' : 'Registrar pago', `<p class="ayuda">${usar ? `Tienes ${S_(disp)} de garantía de ${esc(c.nombre)}.` : `${esc(c.nombre)} debe ${S_(debe)}.`}</p>
+    ${campo('p-monto', usar ? 'Monto a usar (S/)' : 'Monto recibido (S/)', '', DIN + ' class="grande" data-calc="pmonto" placeholder="0.00"')}
+    ${debe && (!usar || disp >= debe) ? `<button class="link" data-act="pago-todo">Pagó todo (${S_(debe)})</button>` : ''}
+    <p class="ayuda">${usar ? 'Cubre primero los alquileres y después agua, luz y gas.' : 'Se reparte solo, desde el mes más antiguo: alquiler, agua, luz y gas.'} Puedes corregirlo aquí abajo.</p>
+    <div id="p-lineas"></div>
+    <div class="total"><span>Total</span><span id="p-tot"></span></div><p class="ayuda" id="p-info" aria-live="polite"></p><p class="ayuda" id="p-gar"></p>
+    <div class="dos">${campo('p-fecha', 'Fecha de pago', hoy(), `type="date" max="${hoy()}"`)}<label class="campo"><span>Medio de pago</span><select id="p-met" data-calc="pago">${(usar ? [MGAR] : disp > 0 ? [...METODOS, MGAR] : METODOS).map(m => `<option>${m}</option>`).join('')}</select></label></div>
+    ${campo('p-nota', 'Nota (opcional)', '', 'maxlength="120" placeholder="N.º de operación"')}${pie}<button class="btn pri" data-act="guardar-pago-inq">Guardar pago</button>`);
+  if (usar) { const alq = suma(F.cs.filter(x => x.conc === 'alq').map(x => x.saldo)); if (alq) $('#p-monto').value = Math.min(alq, disp).toFixed(2); }
+  distribuir(); $('#p-monto').focus();
+}
+const mesesPago = lim => { F.lim = lim; F.cs = pendientes(con(S.con), lim).filter(x => !F.usar || x.conc !== 'gar'); };
+const hayMas = () => { const c = con(S.con); return !c.hasta || masMes(F.lim, 1) <= c.hasta; };
+function pintaLineas(lin) {
+  $('#p-lineas').innerHTML = (F.cs.map((x, i) => { const l = lin[x.ym + '|' + x.conc] || {on: false, m: ''}; return `<div class="linea"><input type="checkbox" id="p-c${i}" data-calc="pcheck" data-i="${i}" ${l.on ? 'checked' : ''}><label for="p-c${i}">${CONC[x.conc]}<small>${May(nMes(x.ym))}, debe ${S_(x.saldo)}</small></label><input id="p-m${i}" data-calc="pago" aria-label="Monto de ${CONC[x.conc]} de ${nMes(x.ym)}" value="${esc(l.m)}" ${DIN}></div>`; }).join('') || '<p class="vacio">No debe nada hasta hoy.</p>')
+    + (hayMas() ? `<button class="link" data-act="adelanto">Agregar ${nMes(masMes(F.lim, 1))} (adelanto)</button>` : '');
   calcPago();
 }
+function distribuir() {
+  let resto = leer(val('p-monto')); resto = resto > 0 ? resto : 0;
+  mesesPago(F.base); for (let k = 0; k < 12 && suma(F.cs.map(x => x.saldo)) < resto && hayMas(); k++) mesesPago(masMes(F.lim, 1));
+  const lin = {}, orden = F.usar ? [...F.cs.filter(x => x.conc === 'alq'), ...F.cs.filter(x => x.conc !== 'alq')] : F.cs;   // la garantía cubre primero los alquileres
+  for (const x of orden) { const m = Math.min(x.saldo, resto); if (m > 0) { lin[x.ym + '|' + x.conc] = {on: true, m: m.toFixed(2)}; resto = r2(resto - m); } }
+  pintaLineas(lin);
+}
+/* Lo que falta repartir del monto recibido, o null si no se escribió un monto. */
+const sinRepartir = () => { const m = leer(val('p-monto')); return m > 0 ? r2(m - totalPago()) : null; };
+const totalPago = () => suma(F.cs.map((x, i) => $('#p-c' + i).checked ? leer(val('p-m' + i)) || 0 : 0));
+/* Al marcar un concepto a mano se propone lo que debe, o lo que quede por repartir. */
+function marcaPago(i) { const q = sinRepartir(); if ($('#p-c' + i).checked && !val('p-m' + i)) $('#p-m' + i).value = (q > 0 ? Math.min(q, F.cs[i].saldo) : F.cs[i].saldo).toFixed(2); calcPago(); }
+function agregaMes() { const lin = leerPago().lin; mesesPago(masMes(F.lim, 1)); pintaLineas(lin); }
 const leerPago = () => ({fecha: val('p-fecha'), metodo: val('p-met'), nota: val('p-nota'), lin: Object.fromEntries(F.cs.map((x, i) => [x.ym + '|' + x.conc, {on: $('#p-c' + i).checked, m: val('p-m' + i)}]))});
-function calcPago() { F.cs.forEach((x, i) => { $('#p-m' + i).disabled = !$('#p-c' + i).checked; }); const t = suma(F.cs.map((x, i) => $('#p-c' + i).checked ? leer(val('p-m' + i)) || 0 : 0)), q = r2(F.disp - t); $('#p-tot').textContent = S_(t);
-  $('#p-gar').textContent = val('p-met') !== MGAR ? '' : q < 0 ? `La garantía no alcanza: faltan ${S_(-q)}.` : `Quedarán ${S_(q)} de garantía.`; }
+function calcPago() {
+  F.cs.forEach((x, i) => { $('#p-m' + i).disabled = !$('#p-c' + i).checked; });
+  const t = totalPago(), q = r2(F.disp - t), sin = sinRepartir(), val_ = i => $('#p-c' + i).checked ? leer(val('p-m' + i)) || 0 : 0;
+  const ade = F.cs.map((x, i) => ({ym: x.ym, m: val_(i)})).filter(x => x.ym > F.base && x.m), debe = r2(suma(F.cs.filter(x => x.ym <= F.base).map(x => x.saldo)) - suma(F.cs.map((x, i) => x.ym <= F.base ? val_(i) : 0)));
+  $('#p-tot').textContent = S_(t); $('#p-info').classList.toggle('mal', !!sin);
+  $('#p-info').textContent = sin > 0 ? `Falta repartir ${S_(sin)}.` : sin < 0 ? `Repartiste ${S_(-sin)} más de lo recibido.` : !t ? '' : [ade.length ? `${S_(suma(ade.map(x => x.m)))} van como adelanto de ${lista([...new Set(ade.map(x => nMes(x.ym)))])}.` : '', debe > 0 ? `Después de este pago deberá ${S_(debe)}.` : 'Con este pago queda al día.'].filter(Boolean).join(' ');
+  $('#p-gar').textContent = val('p-met') !== MGAR ? '' : q < 0 ? `La garantía no alcanza: faltan ${S_(-q)}.` : `Quedarán ${S_(q)} de garantía.`;
+}
 function guardarPago() {
   const v = leerPago(), detalle = [];
+  if (val('p-monto') && !(leer(val('p-monto')) > 0)) return error('Revisa el monto recibido.');
   for (const x of F.cs) {
     const l = v.lin[x.ym + '|' + x.conc]; if (!l.on) continue; const m = leer(l.m);
     if (!(m > 0)) return error(`Escribe el monto de ${CONC[x.conc]} de ${nMes(x.ym)} o desmárcalo.`);
     if (m > x.saldo) return error(`${CONC[x.conc]} de ${nMes(x.ym)}: solo debe ${S_(x.saldo)}. Si pagó de más, agrega el mes siguiente como adelanto.`);
     detalle.push({ym: x.ym, conc: x.conc, monto: m});
   }
-  if (!detalle.length) return error('Marca al menos un concepto.');
+  if (!detalle.length) return error(sinRepartir() > 0 ? 'Marca a qué concepto va el pago. Si no hay ninguno, el inquilino no debe nada.' : 'Escribe el monto recibido.');
+  const sin = sinRepartir(); if (sin) return error(sin > 0 ? `Falta repartir ${S_(sin)} del monto recibido.` : `Repartiste ${S_(-sin)} más de lo recibido. Corrige el monto recibido o los conceptos.`);
   if (v.metodo === MGAR) {
     if (detalle.some(d => d.conc === 'gar')) return error('La garantía no se puede pagar con la misma garantía. Desmárcala.');
     const t = suma(detalle.map(d => d.monto)); if (t > garEnPoder(con(S.con))) return error(`Solo tienes ${S_(garEnPoder(con(S.con)))} de garantía. Baja el monto y registra el resto como otro pago.`);
@@ -675,9 +702,9 @@ const ACT = {
   contrato: d => { S.con = d.id; S.uni = con(d.id).unidad; ir('unidad'); },
   'editar-con': d => hContrato(d.id), 'guardar-con': guardarContrato, 'borrar-con': borrarContrato,
   cargo: d => hCargo(d.ym, d.c), monto: d => hMonto(d.ym, d.c), 'guardar-cargo': guardarCargo,
-  pagar: () => { F = {}; hPago(); }, adelanto: () => hPago(masMes(F.lim, 1)), 'guardar-pago-inq': guardarPago,
+  pagar: () => { F = {}; hPago(); }, adelanto: agregaMes, 'pago-todo': () => { $('#p-monto').value = suma(F.cs.filter(x => x.ym <= F.base).map(x => x.saldo)).toFixed(2); distribuir(); }, 'guardar-pago-inq': guardarPago,
   pago: d => { const p = D.pagos.find(p => p.id === d.id); hMensaje('Constancia de pago', txtPago(p), con(p.contrato).tel, p.id); },
-  'borrar-pago': borrarPago, garantia: hGarantia, 'usar-gar': () => { F = {}; hPago(undefined, true); }, 'gar-monto': hGarMonto, 'guardar-gar': guardarGar,
+  'borrar-pago': borrarPago, garantia: hGarantia, 'usar-gar': () => { F = {}; hPago(true); }, 'gar-monto': hGarMonto, 'guardar-gar': guardarGar,
   reponer: hReponer, 'guardar-repo': guardarRepo, 'borrar-repo': d => borrarRepo(d.id),
   cobrar: hCuenta, 'img-enviar': enviarImg, 'img-guardar': () => bajar(F.nombre, 'image/jpeg', F.blob),
   'enviar-copia': enviarCopia, aplicar: () => NAT.aplicar(), 'buscar-version': () => { toast('Buscando…'); NAT.buscarVersion(); },
@@ -696,7 +723,7 @@ document.addEventListener('keydown', e => {
   if ($('#hoja').hidden) return; if (e.key === 'Escape') return cerrar();
   if (e.key === 'Tab') { const f = $$('#hoja button, #hoja a, #hoja input, #hoja select, #hoja summary').filter(x => !x.disabled && x.offsetParent), a = e.shiftKey ? f[0] : f[f.length - 1]; if (document.activeElement === a) { e.preventDefault(); (e.shiftKey ? f[f.length - 1] : f[0]).focus(); } }
 });
-document.addEventListener('input', e => { const k = e.target.dataset.calc; if (k === 'pago') calcPago(); else if (k === 'meses') cambiaMeses(); else if (k === 'reporte') calcReporte();
+document.addEventListener('input', e => { const k = e.target.dataset.calc; if (k === 'pago') calcPago(); else if (k === 'pmonto') distribuir(); else if (k === 'pcheck') marcaPago(+e.target.dataset.i); else if (k === 'meses') cambiaMeses(); else if (k === 'reporte') calcReporte();
   else if (k === 'garantia') F.gar = true; else if (k === 'alquiler') { if (!F.id && !F.gar) $('#c-gar').value = $('#c-alq').value; }
   else if (k === 'ingreso') { txtDia(); if (!F.id && FECHA.test(val('c-ini'))) { const m = val('c-ini').slice(0, 7); $('#c-desde').value = m > mesHoy() ? m : mesHoy(); } } });
 $('#f-restaurar').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) restaurar(f); });
