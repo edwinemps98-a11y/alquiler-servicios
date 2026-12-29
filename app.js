@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.5.1';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.5.2';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -324,7 +324,6 @@ function vUnidad() {
       ${c.hasta ? `<p class="ayuda">Fecha de salida: ${fNum(c.salida)}.</p>` : ''}${c.desde > mesHoy() ? `<p class="ayuda">Se cobra desde ${nMes(c.desde)}.</p>` : ''}
       <button class="btn pri" data-act="pagar">Registrar pago</button>
       ${d || cargos(c).length || proximo(c).xs.length ? `<button class="btn" data-act="cobrar">${d ? 'Enviar detalle de la deuda' : 'Enviar detalle de pagos'}</button>` : ''}
-      ${c.serv.luz || D.servicios.some(s => s.contrato === c.id && s.luz) ? `<button class="btn" data-act="luz" data-id="${esc(c.id)}">Historial de luz (kWh)</button>` : ''}
       <button class="btn" data-act="garantia">${c.garantia ? c.garDevuelta ? 'Garantía (devuelta)' : `Garantía: tienes ${S_(garEnPoder(c))}` : 'Agregar garantía'}</button>
       <details><summary>Datos del contrato</summary>
       ${[['Alquiler actual', S_(renta(c, mesHoy()))], ['Fecha de pago', `El ${+c.inicio.slice(8)} de cada mes`], ['Teléfono', c.tel], ['DNI', c.dni], ['Ingreso', fNum(c.inicio)], ['Garantía', c.garantia ? S_(c.garantia) + (c.garDevuelta ? ' (devuelta)' : garUsada(c) ? ` (quedan ${S_(garEnPoder(c))})` : '') : ''], ['Servicios que paga', soloAlq(c.unidad) ? 'Solo alquiler' : SERV.filter(s => c.serv[s]).map(s => CONC[s]).join(', ') || 'Ninguno'], ['Nota', c.nota]].filter(x => x[1]).map(([a, b]) => `<div class="dato"><span>${a}</span><b>${esc(b)}</b></div>`).join('')}</details></div>
