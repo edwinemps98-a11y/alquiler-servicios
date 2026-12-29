@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.7.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.7.1';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -363,7 +363,7 @@ function vReportes() {
   return `<h1>Reportes por inquilino</h1>${barraMes()}<p class="ayuda">Se cobran en la fecha de pago de ${nMes(S.ym)}. Los servicios corresponden al mes que terminó.</p>${cs.map(tarjeta).join('') || `<p class="vacio">${D.contratos.length ? 'No hay inquilinos con cobros este mes.' : 'Registra primero a tus inquilinos en Inicio.'}</p>`}`;
 }
 
-/* ----- Resumen: permanencia, puntualidad y consumo de luz de cada inquilino ----- */
+/* ----- Resumen: permanencia, puntualidad y consumo de luz de los inquilinos actuales ----- */
 const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
 const dias = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
 /* Tiempo entre dos fechas en años y meses completos; en días si no llega al mes. */
@@ -371,29 +371,31 @@ function tiempo(a, b) {
   const [y, m, d] = a.split('-').map(Number), [Y, M, H] = b.split('-').map(Number), fin = new Date(Y, M, 0).getDate(), n = (Y - y) * 12 + M - m - (H < Math.min(d, fin) ? 1 : 0);
   return n < 1 ? plural(dias(a, b), 'día', 'días') : [n >= 12 ? plural(Math.floor(n / 12), 'año', 'años') : '', n % 12 ? plural(n % 12, 'mes', 'meses') : ''].filter(Boolean).join(' y ');
 }
-/* Un mes es puntual si todo lo de ese mes quedó pagado hasta su fecha de pago. No cuenta los meses que aún no vencen. */
+const TOLERA = 3;   // días de tolerancia después de la fecha de pago
+/* Un mes es puntual si todo lo de ese mes quedó pagado hasta TOLERA días después de su fecha de pago. No cuenta los meses que aún están en plazo.
+   El atraso se cuenta desde la fecha de pago. */
 function puntualidad(c) {
   const q = {bien: 0, tarde: 0, debe: 0, n: 0, atraso: 0}, cs = cargos(c).filter(x => x.monto), ps = historial(c).reverse();
   for (const ym of new Set(cs.map(x => x.ym))) {
-    const xs = cs.filter(x => x.ym === ym), f = vence(c, ym), debe = xs.some(x => x.saldo); if (f > hoy() || (debe && f === hoy())) continue;
+    const xs = cs.filter(x => x.ym === ym), f = vence(c, ym), debe = xs.some(x => x.saldo); if (f > hoy() || (debe && dias(f, hoy()) <= TOLERA)) continue;
     q.n++; if (debe) { q.debe++; continue; }
     const fin = xs.map(x => { let t = 0; return ps.find(p => (t = r2(t + suma(p.detalle.filter(d => d.ym === ym && d.conc === x.conc).map(d => d.monto)))) >= x.monto).fecha; }).sort().pop();
-    if (fin <= f) q.bien++; else { q.tarde++; q.atraso += dias(f, fin); }
+    if (dias(f, fin) <= TOLERA) q.bien++; else { q.tarde++; q.atraso += dias(f, fin); }
   }
   return q;
 }
 function vResumen() {
-  const cs = D.contratos.filter(c => c.inicio <= hoy()); if (!cs.length) return `<h1>Resumen</h1><p class="vacio">${D.contratos.length ? 'Tus inquilinos todavía no ingresan.' : 'Registra primero a tus inquilinos en Inicio.'}</p>`;
+  const cs = D.contratos.filter(c => c.inicio <= hoy() && !(c.salida && c.salida < hoy())); if (!cs.length) return `<h1>Resumen</h1><p class="vacio">${D.contratos.length ? 'No hay inquilinos viviendo en tus inmuebles.' : 'Registra primero a tus inquilinos en Inicio.'}</p>`;
   const barra = (c, valor, dibujo, nota) => `<div class="hist"><span>${esc(c.nombre)}<small>${esc(nUni(uni(c.unidad)))}</small></span><b>${valor}</b><i aria-hidden="true">${dibujo}</i><small>${nota}</small></div>`;
   const parte = (k, v, max) => v ? `<u class="${k}" style="width:${v / max * 100}%"></u>` : '';
-  const fin = c => c.salida && c.salida < hoy() ? c.salida : hoy(), est = cs.map(c => ({c, d: dias(c.inicio, fin(c))})).sort((a, b) => b.d - a.d), maxD = Math.max(est[0].d, 1);
+  const est = cs.map(c => ({c, d: dias(c.inicio, hoy())})).sort((a, b) => b.d - a.d), maxD = Math.max(est[0].d, 1);
   const pun = cs.map(c => ({c, ...puntualidad(c)})).sort((a, b) => !a.n - !b.n || b.bien / b.n - a.bien / a.n || b.tarde / b.n - a.tarde / a.n);
   const luz = cs.map(c => { const ls = D.servicios.filter(s => s.contrato === c.id && s.luz?.kwh != null).sort((a, b) => b.luz.kwh - a.luz.kwh || b.ym.localeCompare(a.ym)); return {c, m: ls[0], prom: ls.length && Math.round(suma(ls.map(s => s.luz.kwh)) / ls.length)}; }).filter(x => x.m).sort((a, b) => b.m.luz.kwh - a.m.luz.kwh), maxK = Math.max(luz[0]?.m.luz.kwh || 0, 1);
   return `<h1>Resumen</h1>
-    <h2 class="sec">Tiempo de permanencia</h2><div class="card">${est.map(({c, d}) => barra(c, tiempo(c.inicio, fin(c)), parte('per', d, maxD), `Desde el ${fNum(c.inicio)}${fin(c) < hoy() ? `, salió el ${fNum(c.salida)}` : ''}`)).join('')}</div>
+    <h2 class="sec">Tiempo de permanencia</h2><div class="card">${est.map(({c, d}) => barra(c, tiempo(c.inicio, hoy()), parte('per', d, maxD), `Desde el ${fNum(c.inicio)}`)).join('')}</div>
     <h2 class="sec">Pago puntual</h2><div class="card"><div class="ley"><span class="bien">A tiempo</span><span class="tarde">Con atraso</span><span class="debe">Sin completar</span></div>
       ${pun.map(({c, bien, tarde, debe, n, atraso}) => barra(c, n ? `${Math.round(bien / n * 100)} %` : 'Sin datos', parte('bien', bien, n) + parte('tarde', tarde, n) + parte('debe', debe, n), n ? `${plural(n, 'cobro mensual', 'cobros mensuales')}: ${lista([bien && `${bien} a tiempo`, tarde && `${tarde} con atraso`, debe && `${debe} sin completar`].filter(Boolean))}.${tarde ? ` Atraso promedio: ${plural(Math.max(1, Math.round(atraso / tarde)), 'día', 'días')}.` : ''}` : 'Todavía no vence ningún mes.')).join('')}
-      <p class="ayuda">A tiempo: pagó todo lo del mes, alquiler y servicios, hasta su fecha de pago.</p></div>
+      <p class="ayuda">A tiempo: pagó todo lo del mes, alquiler y servicios, hasta ${TOLERA} días después de su fecha de pago. El atraso se cuenta desde la fecha de pago.</p></div>
     <h2 class="sec">Mayor consumo de luz</h2>${luz.length ? `<div class="card">${luz.map(({c, m, prom}) => barra(c, `${nk(m.luz.kwh)} kWh`, parte('luz', m.luz.kwh, maxK), `${May(nMes(m.ym))}: ${S_(m.luz.monto)}. Promedio: ${nk(prom)} kWh al mes.`)).join('')}<p class="ayuda">El mes en que más consumió cada uno. Cada mes es el del cobro.</p></div>` : '<p class="vacio">Todavía no hay consumos de luz. Agrégalos en Reportes.</p>'}`;
 }
 
