@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.2.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.3.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -200,6 +200,9 @@ function cuenta(c, n = 0) {
   const pagados = meses.slice(0, n).filter(m => !m.falta), corte = deben.length > MAX_MESES ? MAX_MESES - 1 : deben.length;
   return {meses: deben.slice(0, corte), pagados, viejos: deben.slice(corte), total};
 }
+/* Pagos que cubrieron algo de ese mes, por fecha, con lo que tocó a cada concepto. total = el pago completo, que puede incluir otros meses. */
+const pagosDe = (c, ym) => D.pagos.filter(p => p.contrato === c.id && p.detalle.some(d => d.ym === ym)).sort((a, b) => a.fecha.localeCompare(b.fecha) || a.n - b.n)
+  .map(p => { const det = p.detalle.filter(d => d.ym === ym).sort((a, b) => ORD.indexOf(a.conc) - ORD.indexOf(b.conc)); return {fecha: p.fecha, metodo: p.metodo, det, monto: suma(det.map(d => d.monto)), total: suma(p.detalle.map(d => d.monto))}; });
 /* Dibuja el detalle como imagen, con un cuadro por mes (WhatsApp no muestra tablas en los mensajes). */
 function imgCuenta(c, n = 0) {
   const q = cuenta(c, n), W = 1080, M = 48, P = 32, A = M + P, X = W - M - P, cv = document.createElement('canvas'), g = cv.getContext('2d');
@@ -215,16 +218,33 @@ function imgCuenta(c, n = 0) {
     nom.forEach((l, i) => t(l, M, 136 + i * 58, 48, '#fff', true)); t(nUni(uni(c.unidad)), M, alto - 32, 34, '#fff');
     y = alto + 48;
     // Un cuadro: cabecera, filas y lo que falta
-    const cuadro = (tit, der, sub, filas, pie, monto, colPie = MAL) => {
+    const cuadro = (tit, der, sub, filas, pie, monto, colPie = MAL, medio) => {
       const y0 = y; g.fillStyle = SUAVE; g.fillRect(M, y, W - 2 * M, 84); t(tit, A, y + 56, 42, PRI, true); if (der) t(der, X, y + 54, 32, TX, true, 'right'); y += 84;
       if (sub) { y += 44; sub.split('\n').forEach(l => { t(l, A, y, 28, SUB); y += 38; }); y -= 24; }
-      filas.forEach(([a, nota, b, col]) => { y += 54; t(a, A, y, 38); t(b, X, y, 38, col || TX, !col, 'right'); if (nota) nota.split('\n').forEach(l => { y += 38; t(l, A, y, 28, SUB); }); y += 22; raya(y); });
+      filas.forEach(([a, nota, b, col]) => { y += 54; t(a, A, y, 38); t(b, X, y, 38, col || TX, !col, 'right'); for (const l of [].concat(nota || [])) { y += 38; const [tx, cl] = [].concat(l); t(tx, A, y, 28, cl || SUB); } y += 22; raya(y); });
+      if (medio) medio();
       if (pie) { y += 60; t(pie, A, y, 38, TX, true); t(S_(monto), X, y, 42, colPie, true, 'right'); y += 30; }
       g.strokeStyle = '#b8bace'; g.lineWidth = 3; g.strokeRect(M, y0, W - 2 * M, y - y0); y += 40;
     };
-    q.meses.forEach(m => cuadro(May(nMes(m.ym)), 'Fecha de pago: ' + fNum(vence(c, m.ym)), txtPeriodo(c, m.ym, m.xs) + (m.sin ? `\nAún no incluye ${m.sin}` : ''),
-      m.xs.map(x => { const nota = [x.conc === 'luz' ? txtLuz(c, m.ym) : '', x.saldo ? (x.pagado ? `Pagaste ${S_(x.pagado)} de ${S_(x.monto)}` : '') : n ? S_(x.monto) : ''].filter(Boolean).join('\n'); return x.saldo ? [CONC[x.conc], nota, S_(x.saldo)] : [CONC[x.conc], nota, 'Pagado', BIEN]; }), (!m.falta ? 'Pagado de ' : q.prox ? 'Por pagar de ' : 'Falta de ') + MESES[+m.ym.slice(5) - 1], m.falta || m.monto, !m.falta ? BIEN : q.prox ? PRI : MAL));
-    if (q.viejos.length) cuadro(q.prox ? 'Deuda pendiente' : q.rep ? 'Otros meses por pagar' : 'Meses anteriores', '', '', q.viejos.map(m => [May(nMes(m.ym)), '', S_(m.falta)]), q.prox ? 'Total pendiente' : 'Falta de estos meses', suma(q.viejos.map(m => m.falta)));
+    // Cada mes se lee como una cuenta: conceptos, total, pagos con su fecha y reparto, y lo que falta
+    q.meses.forEach(m => {
+      const ps = pagosDe(c, m.ym), demas = suma(m.xs.map(x => x.demas));
+      const estado = x => !x.saldo ? ['Pagado', BIEN] : x.pagado ? [`Falta ${S_(x.saldo)}`, MAL] : ps.length ? ['Falta pagar', MAL] : null;
+      const pagos = () => {
+        if (m.falta) { y += 56; t('Total del mes', A, y, 38, TX, true); t(S_(m.monto), X, y, 38, TX, true, 'right'); y += 24; raya(y); }
+        y += 54; t(ps.length > 1 ? `Tus ${ps.length} pagos` : 'Tu pago', A, y, 34, PRI, true); y += 4;
+        ps.forEach((p, i) => {
+          y += 48; t(`${ps.length > 1 ? `${i + 1}. ` : ''}${fNum(p.fecha)} (${p.metodo})`, A, y, 34); t((m.falta ? '− ' : '') + S_(p.monto), X, y, 36, BIEN, true, 'right');
+          f(28); partir((p.det.length > 1 || p.total !== p.monto ? 'Para ' : 'Todo para ') + lista(p.det.map(d => `${CONC[d.conc].toLowerCase()} ${p.det.length > 1 ? S_(d.monto) : ''}`.trim())) + (p.total !== p.monto ? `. Es parte de un pago de ${S_(p.total)}` : ''), X - A).forEach(l => { y += 36; t(l, A, y, 28, SUB); });
+        });
+        if (demas) { y += 48; t('Pagaste de más', A, y, 34); t(S_(demas), X, y, 36, TX, true, 'right'); }
+        y += 24; raya(y);
+      };
+      cuadro(May(nMes(m.ym)), 'Fecha de pago: ' + fNum(vence(c, m.ym)), txtPeriodo(c, m.ym, m.xs) + (m.sin ? `\nAún no incluye ${m.sin}` : ''),
+        m.xs.map(x => [CONC[x.conc], [x.conc === 'luz' && txtLuz(c, m.ym), estado(x)].filter(Boolean), S_(x.monto)]),
+        (!m.falta ? 'Pagado de ' : q.prox ? 'Por pagar de ' : 'Falta de ') + MESES[+m.ym.slice(5) - 1], m.falta || m.monto, !m.falta ? BIEN : q.prox ? PRI : MAL, ps.length ? pagos : null);
+    });
+    if (q.viejos.length) cuadro(q.prox ? 'Deuda pendiente' : q.rep ? 'Otros meses por pagar' : 'Meses anteriores', '', '', q.viejos.map(m => [May(nMes(m.ym)), m.monto > m.falta ? `Pagaste ${S_(r2(m.monto - m.falta))} de ${S_(m.monto)}` : '', S_(m.falta)]), q.prox ? 'Total pendiente' : 'Falta de estos meses', suma(q.viejos.map(m => m.falta)));
     if (q.pagados.length) cuadro('Meses pagados', '', '', q.pagados.map(m => [May(nMes(m.ym)), '', S_(m.monto), BIEN]), 'Total pagado', suma(q.pagados.map(m => m.monto)), BIEN);
     // Total: lo que falta en todos los cuadros
     const venir = q.prox && q.total && !q.viejos.length, col = venir ? PRI : q.total ? MAL : BIEN;
