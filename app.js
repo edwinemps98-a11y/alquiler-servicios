@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.4.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.5.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -9,6 +9,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const z4 = n => String(n).padStart(4, '0');
 const z2 = n => String(n).padStart(2, '0');
 const hoy = () => { const d = new Date(); return d.getFullYear() + '-' + z2(d.getMonth() + 1) + '-' + z2(d.getDate()); };
 const mesHoy = () => hoy().slice(0, 7);
@@ -193,6 +194,11 @@ function proximo(c, ym = masMes(mesHoy(), 1)) {
 function cuenta(c, n = 0) {
   const cs = cargos(c), meses = [...new Set(cs.map(x => x.ym))].reverse().map(ym => { const xs = cs.filter(x => x.ym === ym); return {ym, xs, falta: suma(xs.map(x => x.saldo)), monto: suma(xs.map(x => x.monto))}; });
   const deben = meses.filter(m => m.falta > 0), total = suma(deben.map(m => m.falta));
+  if (n.pago) {   // constancia: los meses que cubrió ese pago y, si caben, los demás que debe
+    const suyos = [...new Set(n.pago.detalle.map(d => d.ym))].sort().reverse(), otros = deben.map(m => m.ym).filter(ym => !suyos.includes(ym));
+    const ver = [...suyos.slice(0, 3), ...(suyos.length + otros.length <= 3 ? otros : [])].sort().reverse();
+    return {pago: n.pago, meses: ver.map(ym => proximo(c, ym)), pagados: suyos.filter(ym => !ver.includes(ym)).map(ym => proximo(c, ym)).filter(m => !m.falta), viejos: deben.filter(m => !ver.includes(m.ym)), total};
+  }
   if (typeof n === 'string' && n <= mesHoy()) return {rep: n, meses: [proximo(c, n)], pagados: [], viejos: deben.filter(m => m.ym !== n), total};
   if (n === PROX || typeof n === 'string') { const p = proximo(c, n === PROX ? undefined : n); return {prox: p, rep: typeof n === 'string' ? n : '', meses: [p], pagados: [], viejos: deben, total: r2(total + p.falta)}; }
   if (n && n <= 3) return {meses: meses.slice(0, n), pagados: [], viejos: meses.slice(n).filter(m => m.falta > 0), total};
@@ -242,9 +248,9 @@ function imgCuenta(c, n = 0) {
       };
       cuadro(May(nMes(m.ym)), 'Fecha de pago: ' + fNum(vence(c, m.ym)), txtPeriodo(c, m.ym, m.xs) + (m.sin ? `\nAún no incluye ${m.sin}` : ''),
         m.xs.map(x => [CONC[x.conc], [x.conc === 'luz' && txtLuz(c, m.ym), estado(x)].filter(Boolean), S_(x.monto)]),
-        (!m.falta ? 'Pagado de ' : q.prox ? 'Por pagar de ' : 'Falta de ') + MESES[+m.ym.slice(5) - 1], m.falta || m.monto, !m.falta ? BIEN : q.prox ? PRI : MAL, ps.length ? pagos : null);
+        (!m.falta ? 'Pagado de ' : q.prox || m.ym > mesHoy() ? 'Por pagar de ' : 'Falta de ') + MESES[+m.ym.slice(5) - 1], m.falta || m.monto, !m.falta ? BIEN : q.prox || m.ym > mesHoy() ? PRI : MAL, ps.length ? pagos : null);
     });
-    if (q.viejos.length) cuadro(q.prox ? 'Deuda pendiente' : q.rep ? 'Otros meses por pagar' : 'Meses anteriores', '', '', q.viejos.map(m => [May(nMes(m.ym)), m.monto > m.falta ? `Pagaste ${S_(r2(m.monto - m.falta))} de ${S_(m.monto)}` : '', S_(m.falta)]), q.prox ? 'Total pendiente' : 'Falta de estos meses', suma(q.viejos.map(m => m.falta)));
+    if (q.viejos.length) cuadro(q.prox ? 'Deuda pendiente' : q.rep || q.pago ? 'Otros meses por pagar' : 'Meses anteriores', '', '', q.viejos.map(m => [May(nMes(m.ym)), m.monto > m.falta ? `Pagaste ${S_(r2(m.monto - m.falta))} de ${S_(m.monto)}` : '', S_(m.falta)]), q.prox ? 'Total pendiente' : 'Falta de estos meses', suma(q.viejos.map(m => m.falta)));
     if (q.pagados.length) cuadro('Meses pagados', '', '', q.pagados.map(m => [May(nMes(m.ym)), '', S_(m.monto), BIEN]), 'Total pagado', suma(q.pagados.map(m => m.monto)), BIEN);
     // Total: lo que falta en todos los cuadros
     const venir = q.prox && q.total && !q.viejos.length, col = venir ? PRI : q.total ? MAL : BIEN;
@@ -256,7 +262,7 @@ function imgCuenta(c, n = 0) {
   return new Promise((ok, mal) => cv.toBlob(b => b ? ok(b) : mal(new Error('imagen')), 'image/jpeg', .92));
 }
 async function crearCuenta(c, n) {
-  const blob = await imgCuenta(c, n), q = cuenta(c, n), total = q.total, nombre = `${q.rep ? 'Reporte de ' + nMes(q.rep) : q.prox ? 'Próximo pago' : total ? 'Detalle por pagar' : 'Detalle de pagos'} ${c.nombre.replace(/[^\p{L}\p{N} ]/gu, '')} ${hoy()}.jpg`;
+  const blob = await imgCuenta(c, n), q = cuenta(c, n), total = q.total, nombre = `${q.pago ? 'Constancia de pago ' + z4(q.pago.n) : q.rep ? 'Reporte de ' + nMes(q.rep) : q.prox ? 'Próximo pago' : total ? 'Detalle por pagar' : 'Detalle de pagos'} ${c.nombre.replace(/[^\p{L}\p{N} ]/gu, '')} ${hoy()}.jpg`;
   const url = URL.createObjectURL(blob); setTimeout(() => URL.revokeObjectURL(url), 60000);
   return {blob, url, nombre, arch: new File([blob], nombre, {type: 'image/jpeg'}),
     corto: `Hola, ${c.nombre}. ${q.rep && !(q.prox && total) ? `Te envío tu reporte de ${nMes(q.rep)}. ${total ? `Total por pagar: ${S_(total)}.` : 'Estás al día.'}` : q.prox && total ? `Te envío el detalle de tu pago de ${nMes(q.prox.ym)}. Fecha de pago: ${fNum(vence(c, q.prox.ym))}. ${q.viejos.length ? `Total por pagar, con lo pendiente: ${S_(total)}.` : `Monto: ${S_(total)}.`}` : total ? `Te envío el detalle de lo que falta pagar al ${fNum(hoy())}. Total por pagar: ${S_(total)}.` : `Te envío el detalle de tus pagos al ${fNum(hoy())}. Estás al día.`}`};
@@ -296,18 +302,10 @@ async function enviarImg() {
   if (NAT) { if (!(await aNativo(F.nombre, 'image/jpeg', F.blob) && NAT.compartir(F.corto))) toast('No se pudo compartir la imagen.'); return; }
   try { await navigator.share({files: [F.arch], text: F.corto}); } catch (e) { if (e.name !== 'AbortError') toast('No se pudo compartir. Usa Guardar imagen.'); }
 }
-/* Lista de lo que falta pagar hasta hoy, para los mensajes. */
-const txtFalta = ps => ps.map(x => `• ${CONC[x.conc]} de ${nMes(x.ym)}: ${S_(x.saldo)}${x.pagado ? ` (falta de ${S_(x.monto)})` : ''}, fecha de pago ${fNum(x.vence)}`).join('\n');
-/* Confirma un pago: qué cubrió cada monto (según los pagos hechos hasta ese momento) y qué falta a hoy. */
+/* Texto que acompaña a la imagen de la constancia. El reparto y lo que falta van en la imagen. */
 function txtPago(p) {
-  const c = con(p.contrato), falta = pendientes(c), todos = cargos(c, p.detalle.map(d => d.ym).sort().pop());
-  const previos = D.pagos.filter(x => x.contrato === c.id && (x.fecha < p.fecha || x.fecha === p.fecha && x.n < p.n)).flatMap(x => x.detalle);
-  const linea = d => {
-    const total = todos.find(x => x.ym === d.ym && x.conc === d.conc).monto, antes = suma(previos.filter(x => x.ym === d.ym && x.conc === d.conc).map(x => x.monto)), resta = r2(total - antes - d.monto);
-    return `• ${CONC[d.conc]} de ${nMes(d.ym)}: ${S_(d.monto)}${resta > 0 ? ` (a cuenta de ${S_(total)})` : antes ? ` (completa ${S_(total)})` : ''}`;
-  };
-  return `Hola, ${c.nombre}. ${p.metodo === MGAR ? 'Confirmo que tu garantía se usó para este pago.' : 'Confirmo que recibí tu pago.'} ✅\n\n*CONSTANCIA DE PAGO N.º ${String(p.n).padStart(4, '0')}*\nInmueble: ${nUni(uni(c.unidad))}\nFecha: ${fNum(p.fecha)}\nMedio de pago: ${p.metodo}${p.nota ? '\nNota: ' + p.nota : ''}\n\n*Pagaste*\n${p.detalle.map(linea).join('\n')}\n*Total pagado: ${S_(suma(p.detalle.map(d => d.monto)))}*\n${p.metodo === MGAR ? `Garantía que queda: ${S_(garEnPoder(c))}\n` : ''}\n`
-    + (falta.length ? `*Falta por pagar al ${fNum(hoy())}*\n${txtFalta(falta)}\n*Total pendiente: ${S_(suma(falta.map(x => x.saldo)))}*${D.cfg.datosPago ? '\n\n' + D.cfg.datosPago : ''}` : `*No tienes pagos pendientes al ${fNum(hoy())}.* ¡Gracias!`);
+  const c = con(p.contrato);
+  return `Hola, ${c.nombre}. ${p.metodo === MGAR ? 'Confirmo que tu garantía se usó para este pago.' : 'Confirmo que recibí tu pago.'} ✅\n\n*CONSTANCIA DE PAGO N.º ${z4(p.n)}*\nInmueble: ${nUni(uni(c.unidad))}\nFecha: ${fNum(p.fecha)}\nMedio de pago: ${p.metodo}${p.nota ? '\nNota: ' + p.nota : ''}\n*Total pagado: ${S_(suma(p.detalle.map(d => d.monto)))}*${p.metodo === MGAR ? `\nGarantía que queda: ${S_(garEnPoder(c))}` : ''}`;
 }
 
 function vUnidad() {
@@ -542,7 +540,7 @@ function guardarPago() {
   }
   if (!v.fecha || v.fecha > hoy()) return error('La fecha de pago no puede ser futura.');
   const p = {id: uid(), n: D.cfg.sig++, contrato: S.con, fecha: v.fecha, metodo: v.metodo, nota: v.nota, detalle};
-  D.pagos.push(p); F = {}; cerrar(); guardar('Pago guardado').then(() => D.pagos.some(x => x.id === p.id) && hMensaje('Constancia de pago', txtPago(p), con(p.contrato).tel, p.id));
+  D.pagos.push(p); F = {}; cerrar(); guardar('Pago guardado').then(() => D.pagos.some(x => x.id === p.id) && hConstancia(p));
 }
 /* ----- Garantía ----- */
 function hGarantia() {
@@ -592,9 +590,15 @@ function borrarPago() {
   if (p.metodo === MGAR && r2(garUsada(c) - t) < garRepuesta(c)) return toast('Esa garantía ya se repuso. Elimina primero la reposición.');
   confirmar('Eliminar pago', `Se eliminará el pago de ${S_(t)} del ${fNum(p.fecha)} y volverá a figurar como deuda.${p.metodo === MGAR ? ' El dinero vuelve a la garantía.' : ''} No se puede deshacer.`, 'Eliminar', () => { D.pagos = D.pagos.filter(x => x !== p); guardar('Pago eliminado'); });
 }
-function hMensaje(tit, txt, tel, pago) {
-  F = {txt, pagoId: pago};
-  hoja(tit, `<div class="const">${esc(txt).replace(/\*([^*\n]+)\*/g, '<b>$1</b>')}</div><a class="btn pri" target="_blank" rel="noopener" href="${esc(wa(tel, txt))}">Enviar por WhatsApp</a><button class="btn" data-act="copiar">Copiar texto</button>${pago ? '<button class="btn peligro" data-act="borrar-pago">Eliminar pago</button>' : ''}`);
+async function hConstancia(p) {
+  const c = con(p.contrato), txt = txtPago(p), esta = F = {txt, pagoId: p.id}; let f = null;
+  hoja('Constancia de pago', `<div class="const">${esc(txt).replace(/\*([^*\n]+)\*/g, '<b>$1</b>')}</div><div id="k-img"><button class="btn pri" disabled>Creando la imagen…</button></div>
+    <button class="btn" data-act="copiar">Copiar texto</button><button class="btn peligro" data-act="borrar-pago">Eliminar pago</button>`);
+  try { f = await crearCuenta(c, {pago: p}); } catch (e) { toast('No se pudo crear la imagen. Puedes enviar solo el texto.'); }
+  if (F !== esta || !$('#k-img')) return;   // ya se cerró o se abrió otra cosa
+  if (f) Object.assign(F, f, {corto: txt});
+  const puede = f && (NAT || navigator.canShare?.({files: [f.arch]}));
+  $('#k-img').innerHTML = `${puede ? '<button class="btn pri" data-act="img-enviar">Enviar por WhatsApp</button>' : `<a class="btn pri" target="_blank" rel="noopener" href="${esc(wa(c.tel, txt))}">Enviar texto por WhatsApp</a>`}${f ? `<button class="btn" data-act="img-guardar">Guardar imagen</button><img class="cuenta" src="${f.url}" alt="Detalle de los pagos y de lo que falta pagar">` : ''}`;
 }
 
 /* ----- Reporte del mes: agua y gas a mano, luz por lecturas del medidor ----- */
@@ -703,7 +707,7 @@ const ACT = {
   'editar-con': d => hContrato(d.id), 'guardar-con': guardarContrato, 'borrar-con': borrarContrato,
   cargo: d => hCargo(d.ym, d.c), monto: d => hMonto(d.ym, d.c), 'guardar-cargo': guardarCargo,
   pagar: () => { F = {}; hPago(); }, adelanto: agregaMes, 'pago-todo': () => { $('#p-monto').value = suma(F.cs.filter(x => x.ym <= F.base).map(x => x.saldo)).toFixed(2); distribuir(); }, 'guardar-pago-inq': guardarPago,
-  pago: d => { const p = D.pagos.find(p => p.id === d.id); hMensaje('Constancia de pago', txtPago(p), con(p.contrato).tel, p.id); },
+  pago: d => { const p = D.pagos.find(p => p.id === d.id); hConstancia(p); },
   'borrar-pago': borrarPago, garantia: hGarantia, 'usar-gar': () => { F = {}; hPago(true); }, 'gar-monto': hGarMonto, 'guardar-gar': guardarGar,
   reponer: hReponer, 'guardar-repo': guardarRepo, 'borrar-repo': d => borrarRepo(d.id),
   cobrar: hCuenta, 'img-enviar': enviarImg, 'img-guardar': () => bajar(F.nombre, 'image/jpeg', F.blob),
