@@ -72,7 +72,6 @@ nav button.on{color:var(--pri);font-weight:800}
 #toast{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);background:var(--txt);color:#fff;padding:11px 18px;border-radius:14px;font-weight:600;opacity:0;pointer-events:none;transition:.2s;z-index:20;width:max-content;max-width:90vw;text-align:center;font-size:15px}
 #toast.on{opacity:1;transform:translateX(-50%)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
-.cuadre{font-size:13px;letter-spacing:-.01em}.cuadre td+td,.cuadre th+th{padding-left:8px}.cuadre td+td{white-space:nowrap}
 .lineas{white-space:pre-line}.lineas b{color:var(--txt);font-weight:650}
 .tmes{border-top:2px solid var(--pri);margin-top:4px}.tmes .total{font-size:17.5px;padding:10px 0 4px}.tmes .dato{border:0;padding:3px 0}.tmes .falta{color:var(--mal)}
 .btn:disabled{opacity:.5}
@@ -86,3 +85,6 @@ nav button.on{color:var(--pri);font-weight:800}
 .desp .quien{flex:1;min-width:0}.desp .quien b{display:block;line-height:1.25;overflow-wrap:anywhere}.desp small{display:block;color:var(--sub);font-size:13.5px}
 .desp .der{display:grid;justify-items:end;gap:4px;flex:none;font-variant-numeric:tabular-nums}.desp[open] summary{border-bottom:1px solid #ececf4;margin-bottom:8px}
 .grande{font-size:26px;font-weight:700;min-height:58px;font-variant-numeric:tabular-nums}.ayuda.mal{color:var(--mal);font-weight:650}
+.hist span small{display:block}.hist>i+small{grid-column:1/-1}div.hist{gap:5px 10px;padding:12px 0}div.hist i{height:12px;display:flex;gap:2px;background:#ececf4}div.hist u{height:12px;border-radius:0}div.hist u:last-child{border-radius:0 4px 4px 0}
+.hist u.per{background:var(--pri)}.hist u.bien,.ley .bien::before{background:#2a9d74}.hist u.tarde,.ley .tarde::before{background:#e0a21b}.hist u.debe,.ley .debe::before{background:#a8221b}
+.ley{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13.5px;color:var(--sub)}.ley span::before{content:"";display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px}
