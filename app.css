@@ -89,4 +89,3 @@ nav button.on{color:var(--pri);font-weight:800}
 .hist u.per{background:var(--pri)}.hist u.bien,.ley .bien::before{background:#2a9d74}.hist u.tarde,.ley .tarde::before{background:#e0a21b}.hist u.debe,.ley .debe::before{background:#a8221b}
 .ley{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13.5px;color:var(--sub)}.ley span::before{content:"";display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px}
 .check[hidden]{display:none}
-.desp .dato small{line-height:1.3}.desp .dato span:has(small){flex-shrink:1}.desp .dato span:has(small)+b{white-space:nowrap}

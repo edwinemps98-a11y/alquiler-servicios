@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.9.1';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.10.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -47,7 +47,7 @@ const NUEVO = () => ({
     {id: 'casa', nombre: 'Casa', piso: 0}],
   contratos: [], servicios: [], pagos: [], cfg: {datosPago: '', respaldo: '', sig: 1},
 });
-/* servicios: un registro por inquilino y mes {contrato, ym, agua, gas, luz: {ant, act, kwh, precio, monto}}. null = todavía no se agregó. */
+/* servicios: un registro por inquilino y mes {contrato, ym, agua, gas, luz: {ant, act, kwh, precio, monto}, alq: true si se confirmó el alquiler}. null = todavía no se agregó. */
 function migrar(x) {
   if (!(x.v >= 2)) {   // antes de la 1.4: el día de pago pasa a ser el del ingreso y la casa solo paga alquiler
     for (const c of x.contratos) {
@@ -351,16 +351,13 @@ function vUnidad() {
 }
 
 function vReportes() {
-  const cs = D.unidades.flatMap(u => contratosDe(u.id).slice().reverse()).map(c => ({c, m: proximo(c, S.ym), falta: faltaServ(c, S.ym)})).filter(x => x.m.xs.length || x.falta.length);
+  const cs = D.unidades.flatMap(u => contratosDe(u.id).slice().reverse()).map(c => ({c, m: proximo(c, S.ym), falta: [...(faltaAlq(c, S.ym) ? ['alq'] : []), ...faltaServ(c, S.ym)]})).filter(x => x.m.xs.length || x.falta.length);
   const tarjeta = ({c, m, falta}) => {
-    const s = reg(c, S.ym), edita = falta.length || SERV.some(k => montoServ(s, k) !== null) || conRenta(c, S.ym), id = `data-id="${esc(c.id)}" data-ym="${S.ym}"`;
-    // sin reporte ni pago todavía, el alquiler es solo el monto propuesto
-    const ant = masMes(S.ym, -1), prop = S.ym >= mesHoy() && conRenta(c, S.ym) && !s && !pagadoEn(c.id, S.ym, 'alq') && !(S.ym in (c.ajustes || {})) && !c.tarifas.some(t => t.desde === S.ym);
-    const nota = prop ? `<small>${conRenta(c, ant) && renta(c, ant) === renta(c, S.ym) ? 'Igual al mes anterior' : 'Según el contrato'}. Puedes cambiarlo al ${falta.length ? 'crear' : 'editar'} el reporte.</small>` : '';
-    return `<details class="card desp" data-desp="${esc(c.id)}" ${S.abiertos.has(c.id) ? 'open' : ''}><summary><span class="quien"><b>${esc(c.nombre)}</b><small>${esc(nUni(uni(c.unidad)))}</small><small>Fecha de pago: ${fNum(vence(c, S.ym))}</small></span><span class="der"><b>${S_(m.monto)}</b><span class="est ${falta.length ? 'pendiente' : 'pagado'}">${falta.length ? 'Por completar' : 'Completo'}</span></span></summary>
-      ${ORD.map(k => { const x = m.xs.find(x => x.conc === k), kwh = k === 'luz' ? s?.luz?.kwh : null; return x || falta.includes(k) ? `<div class="dato"><span>${CONC[k]}${kwh != null ? ` (${nk(kwh)} kWh)` : ''}${k === 'alq' ? nota : ''}</span>${x ? `<b>${S_(x.monto)}</b>` : '<b class="porag">Falta agregar</b>'}</div>` : ''; }).join('')}
-      <div class="tmes"><div class="total"><span>Total del mes</span><span>${S_(m.monto)}</span></div></div>
-      ${edita ? `<button class="btn ${falta.length ? 'pri' : ''}" data-act="rep" ${id}>${falta.length ? 'Crear reporte' : 'Editar reporte'}</button>` : ''}${m.xs.length ? `<button class="btn ${falta.length ? '' : 'pri'}" data-act="reporte" ${id}>Enviar reporte</button>` : ''}${SERV.some(k => montoServ(s, k) !== null) ? `<button class="btn peligro" data-act="borrar-rep" ${id}>Borrar reporte</button>` : ''}
+    const s = reg(c, S.ym), sinAlq = falta.includes('alq'), tot = suma(m.xs.filter(x => !falta.includes(x.conc)).map(x => x.monto)), edita = falta.length || SERV.some(k => montoServ(s, k) !== null) || conRenta(c, S.ym), id = `data-id="${esc(c.id)}" data-ym="${S.ym}"`;
+    return `<details class="card desp" data-desp="${esc(c.id)}" ${S.abiertos.has(c.id) ? 'open' : ''}><summary><span class="quien"><b>${esc(c.nombre)}</b><small>${esc(nUni(uni(c.unidad)))}</small><small>Fecha de pago: ${fNum(vence(c, S.ym))}</small></span><span class="der"><b>${S_(tot)}</b><span class="est ${falta.length ? 'pendiente' : 'pagado'}">${falta.length ? 'Por completar' : 'Completo'}</span></span></summary>
+      ${ORD.map(k => { const x = m.xs.find(x => x.conc === k), kwh = k === 'luz' ? s?.luz?.kwh : null; return x || falta.includes(k) ? `<div class="dato"><span>${CONC[k]}${kwh != null ? ` (${nk(kwh)} kWh)` : ''}</span>${x && !falta.includes(k) ? `<b>${S_(x.monto)}</b>` : '<b class="porag">Falta agregar</b>'}</div>` : ''; }).join('')}
+      <div class="tmes"><div class="total"><span>Total del mes</span><span>${S_(tot)}</span></div></div>
+      ${edita ? `<button class="btn ${falta.length ? 'pri' : ''}" data-act="rep" ${id}>${falta.length ? 'Crear reporte' : 'Editar reporte'}</button>` : ''}${m.xs.length && !sinAlq ? `<button class="btn ${falta.length ? '' : 'pri'}" data-act="reporte" ${id}>Enviar reporte</button>` : ''}${s ? `<button class="btn peligro" data-act="borrar-rep" ${id}>Borrar reporte</button>` : ''}
       ${c.serv.luz || s?.luz ? `<button class="link" data-act="luz" data-id="${esc(c.id)}">Historial de luz (kWh)</button>` : ''}</details>`;
   };
   return `<h1>Reportes por inquilino</h1>${barraMes()}<p class="ayuda">Se cobran en la fecha de pago de ${nMes(S.ym)}. Los servicios corresponden al mes que terminó.</p>${cs.map(tarjeta).join('') || `<p class="vacio">${D.contratos.length ? 'No hay inquilinos con cobros este mes.' : 'Registra primero a tus inquilinos en Inicio.'}</p>`}`;
@@ -631,6 +628,9 @@ async function hConstancia(p) {
 }
 
 /* ----- Reporte del mes: agua y gas a mano, luz por lecturas del medidor ----- */
+/* En Reportes el alquiler dice «Falta agregar» hasta crear el reporte del mes, pagarlo o fijarle un monto. Los meses pasados ya se cobraron solos.
+   Es solo lo que muestra Reportes: la deuda cuenta el alquiler al empezar el mes, con o sin reporte. */
+const faltaAlq = (c, ym) => conRenta(c, ym) && ym >= mesHoy() && !reg(c, ym) && !(ym in (c.ajustes || {})) && !pagadoEn(c.id, ym, 'alq');
 const conRenta = (c, ym) => c.desde <= ym && (!c.hasta || ym <= c.hasta);
 /* El contrato con otro alquiler en ese mes. sigue: también vale para los meses siguientes, hasta el próximo cambio ya registrado. */
 function conAlquiler(c, ym, monto, sigue) {
@@ -682,27 +682,28 @@ function calcReporte() {
 function borrarReporte(cid, ym) {
   const c = con(cid), s = reg(c, ym), ks = SERV.filter(k => montoServ(s, k) !== null), pag = ks.filter(k => pagadoEn(cid, ym, k));
   if (pag.length) return hoja('No se puede borrar', `<p>${esc(c.nombre)} ya pagó ${lista(pag.map(k => `${S_(pagadoEn(cid, ym, k))} de ${CONC[k].toLowerCase()}`))} de ${nMes(ym)}. Si borras el reporte, ese dinero quedaría sin cobro.</p><p class="ayuda">Para corregir un monto usa «Editar reporte». Para borrarlo todo, elimina primero el pago en Inicio, dentro de «Historial de pagos».</p><button class="btn pri" data-act="cerrar">Entendido</button>`);
-  confirmar('Borrar reporte', `Se borrará ${lista(ks.map(k => `${CONC[k].toLowerCase()} (${S_(montoServ(s, k))})`))} de ${c.nombre} en ${nMes(ym)}${s.luz?.act != null ? ', junto con la lectura del medidor' : ''}. El alquiler no cambia. No se puede deshacer.`, 'Borrar', () => { D.servicios = D.servicios.filter(x => x !== s); guardar('Reporte borrado'); });
+  const que = ks.map(k => `${CONC[k].toLowerCase()} (${S_(montoServ(s, k))})`), vuelve = conRenta(c, ym) && ym >= mesHoy() && !pagadoEn(cid, ym, 'alq') && !(ym in (c.ajustes || {}));
+  confirmar('Borrar reporte', `${que.length ? `Se borrará ${lista(que)} de ${c.nombre} en ${nMes(ym)}${s.luz?.act != null ? ', junto con la lectura del medidor' : ''}.` : `Se borrará el reporte de ${c.nombre} en ${nMes(ym)}.`} ${vuelve ? 'El alquiler volverá a decir «Falta agregar».' : 'El alquiler no cambia.'} No se puede deshacer.`, 'Borrar', () => { D.servicios = D.servicios.filter(x => x !== s); guardar('Reporte borrado'); });
 }
 function guardarReporte() {
   const c = con(F.rep), ym = F.ym, viejo = reg(c, ym), x = {contrato: c.id, ym, agua: null, gas: null, luz: null};
   for (const k of ['agua', 'gas']) if (F.pide.includes(k) && val('s-' + k)) { x[k] = leer(val('s-' + k)); if (!(x[k] >= 0)) return error(`Revisa el monto de ${CONC[k].toLowerCase()}.`); }
   if (F.pide.includes('luz')) { x.luz = leerLuz(); if (x.luz?.mal) return error(x.luz.mal); }
   for (const k of SERV) { const p = pagadoEn(c.id, ym, k), n = montoServ(x, k); if (p && n !== montoServ(viejo, k) && (n || 0) < p) return error(`Ya pagó ${S_(p)} de ${CONC[k].toLowerCase()}. El monto no puede ser menor; elimina primero ese pago.`); }
-  const alq = F.alq !== null ? leer(val('s-alq')) : null, cambia = F.alq !== null && alq !== F.alq, sigue = cambia && $('#s-sig').checked, solo = !F.pide.length;
+  const alq = F.alq !== null ? leer(val('s-alq')) : null, cambia = F.alq !== null && alq !== F.alq, sigue = cambia && $('#s-sig').checked;
   if (F.alq !== null && !(alq >= 0)) return error('Revisa el monto del alquiler.');
   if (sigue && !alq) return error('El alquiler no puede quedar en cero para los meses siguientes. Desmarca esa opción si es solo por este mes.');
   const nuevo = cambia ? conAlquiler(c, ym, alq, sigue) : null;
   if (nuevo) for (const m of [...new Set(D.pagos.filter(p => p.contrato === c.id).flatMap(p => p.detalle).filter(d => d.conc === 'alq' && d.ym >= ym).map(d => d.ym))].sort()) {
     const p = pagadoEn(c.id, m, 'alq'); if (renta(nuevo, m) !== renta(c, m) && renta(nuevo, m) < p) return error(`Ya pagó ${S_(p)} de alquiler de ${nMes(m)}. El monto no puede ser menor.${m > ym ? ' Desmarca «Usar este monto también en los meses siguientes» o elimina primero ese pago.' : ' Elimina primero ese pago.'}`);
   }
-  if (SERV.every(k => montoServ(x, k) === null) && !viejo && !cambia && !solo) return error('Escribe al menos un servicio.');
+  if (SERV.every(k => montoServ(x, k) === null) && !viejo && F.alq === null) return error('Escribe al menos un servicio.');
   const sig = viejo?.luz?.act != null && x.luz?.act !== viejo.luz.act ? D.servicios.filter(s => s.ym > ym && s.luz?.ant === viejo.luz.act && con(s.contrato).unidad === c.unidad).sort((a, b) => a.ym.localeCompare(b.ym))[0] : null;
   if (nuevo) Object.assign(c, {tarifas: nuevo.tarifas, ajustes: nuevo.ajustes});
-  D.servicios = D.servicios.filter(s => s !== viejo); if (SERV.some(k => montoServ(x, k) !== null)) D.servicios.push(x);
+  D.servicios = D.servicios.filter(s => s !== viejo); if (F.alq !== null) x.alq = true; if (x.alq || SERV.some(k => montoServ(x, k) !== null)) D.servicios.push(x);
   cerrar(); guardar(sig ? '' : 'Reporte guardado').then(() => {
     if (sig) return toast(`Guardado. Revisa ${nMes(sig.ym)}: usa la lectura que cambiaste.`);
-    if (reg(c, ym) || cambia || solo) enviarReporte(c.id, ym);
+    if (reg(c, ym)) enviarReporte(c.id, ym);
   });
 }
 /* ----- Historial de consumo de luz ----- */
