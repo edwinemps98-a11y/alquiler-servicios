@@ -1,7 +1,7 @@
 /* Alquiler y servicios — alquileres y reportes mensuales de agua, luz y gas natural.
    Todo se guarda en este equipo (IndexedDB). No se envía ningún dato a ningún servidor. */
 'use strict';
-const VERSION = '2.10.0';   // al cambiarla, ejecutar apk/proyecto/preparar.py
+const VERSION = '2.10.1';   // al cambiarla, ejecutar apk/proyecto/preparar.py
 const NAT = window.Android || null;   // presente solo dentro del APK (ver apk/proyecto)
 
 /* ================= Utilidades ================= */
@@ -129,7 +129,6 @@ const montoServ = (s, k) => (k === 'luz' ? s?.luz?.monto : s?.[k]) ?? null;
 /* Servicios que le tocan ese mes y todavía no se agregan. */
 const faltaServ = (c, ym) => servEn(c.unidad, ym) === c ? SERV.filter(k => c.serv[k] && montoServ(reg(c, ym), k) === null) : [];
 const nServ = ks => lista(ks.map(k => CONC[k].toLowerCase()));
-function txtLuz(c, ym) { const l = reg(c, ym)?.luz; return !l ? '' : l.act != null ? `Lectura ${nk(l.ant)} a ${nk(l.act)}: ${nk(l.kwh)} kWh × ${nPrecio(l.precio)}` : l.kwh != null ? `${nk(l.kwh)} kWh` : ''; }
 /* Última lectura del medidor antes de ese mes. El medidor es del inmueble, así que vale la del inquilino anterior. */
 const lecturaPrevia = (c, ym) => D.servicios.filter(s => s.ym < ym && s.luz?.act != null && con(s.contrato).unidad === c.unidad).sort((a, b) => b.ym.localeCompare(a.ym))[0];
 const precioPrevio = ym => D.servicios.filter(s => s.ym <= ym && s.luz?.precio).sort((a, b) => b.ym.localeCompare(a.ym))[0]?.luz.precio;
@@ -247,7 +246,7 @@ function imgCuenta(c, n = 0) {
         y += 24; raya(y);
       };
       cuadro(May(nMes(m.ym)), 'Fecha de pago: ' + fNum(vence(c, m.ym)), txtPeriodo(c, m.ym, m.xs) + (m.sin ? `\nAún no incluye ${m.sin}` : ''),
-        m.xs.map(x => [CONC[x.conc], [x.conc === 'luz' && txtLuz(c, m.ym), estado(x)].filter(Boolean), S_(x.monto)]),
+        m.xs.map(x => [CONC[x.conc], [estado(x)].filter(Boolean), S_(x.monto)]),
         (!m.falta ? 'Pagado de ' : q.prox || m.ym > mesHoy() ? 'Por pagar de ' : 'Falta de ') + MESES[+m.ym.slice(5) - 1], m.falta || m.monto, !m.falta ? BIEN : q.prox || m.ym > mesHoy() ? PRI : MAL, ps.length ? pagos : null);
     });
     if (q.viejos.length) cuadro(q.prox ? 'Deuda pendiente' : q.rep || q.pago ? 'Otros meses por pagar' : 'Meses anteriores', '', '', q.viejos.map(m => [May(nMes(m.ym)), m.monto > m.falta ? `Pagaste ${S_(r2(m.monto - m.falta))} de ${S_(m.monto)}` : '', S_(m.falta)]), q.prox ? 'Total pendiente' : 'Falta de estos meses', suma(q.viejos.map(m => m.falta)));
